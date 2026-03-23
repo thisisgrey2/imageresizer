@@ -1,0 +1,184 @@
+import Foundation
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct ImageBatchProcessorClient: Sendable {
+    let discoverImageFiles: @Sendable ([URL]) async throws -> [URL]
+    let processImages: @Sendable ([URL], Int, @escaping @Sendable (ResizeProgressUpdate) -> Void) async throws -> ResizeSummary
+
+    static let live = ImageBatchProcessorClient(
+        discoverImageFiles: { items in
+            try await Task.detached(priority: .userInitiated) {
+                try ImageBatchProcessor().discoverImageFiles(in: items)
+            }.value
+        },
+        processImages: { imageURLs, maxDimension, progress in
+            try await Task.detached(priority: .userInitiated) {
+                try ImageBatchProcessor().process(
+                    imageURLs: imageURLs,
+                    maxDimension: maxDimension,
+                    progress: progress
+                )
+            }.value
+        }
+    )
+}
+
+@MainActor
+final class ResizeViewModel: ObservableObject {
+    @Published var maxDimensionText = "2400"
+    @Published private var queueState = ResizeQueueState()
+
+    private let processorClient: ImageBatchProcessorClient
+    private var processingTask: Task<Void, Never>?
+
+    init(processorClient: ImageBatchProcessorClient = .live) {
+        self.processorClient = processorClient
+    }
+
+    var statusMessage: String {
+        queueState.statusMessage
+    }
+
+    var isProcessing: Bool {
+        queueState.isBusy
+    }
+
+    var displayStats: DisplayStats {
+        queueState.displayStats
+    }
+
+    func handleDrop(providers: [NSItemProvider]) -> Bool {
+        let supportedProviders = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }
+        guard !supportedProviders.isEmpty else {
+            queueState.markDropFailure("Only files and folders from Finder are supported.")
+            return false
+        }
+
+        let maxDimension = validatedMaxDimension()
+        queueState.resetForNewQueueIfIdle()
+        queueState.markLoadingDrop()
+
+        Task { [weak self] in
+            guard let self else {
+                return
+            }
+
+            do {
+                let urls = try await supportedProviders.loadFileURLs()
+                await self.enqueueDroppedFileURLs(urls, maxDimension: maxDimension)
+            } catch {
+                self.markDropFailure(error)
+            }
+        }
+
+        return true
+    }
+
+    func enqueueDroppedFileURLs(_ urls: [URL], maxDimension: Int? = nil) async {
+        queueState.resetForNewQueueIfIdle()
+        queueState.markScanningDrop(itemCount: urls.count)
+
+        do {
+            let imageURLs = try await processorClient.discoverImageFiles(urls)
+            guard !imageURLs.isEmpty else {
+                queueState.markNoImagesFound()
+                return
+            }
+
+            queueState.enqueueBatch(
+                imageURLs: imageURLs,
+                maxDimension: maxDimension ?? validatedMaxDimension()
+            )
+            startProcessingIfNeeded()
+        } catch {
+            markDropFailure(error)
+        }
+    }
+
+    private func startProcessingIfNeeded() {
+        guard processingTask == nil else {
+            return
+        }
+
+        processingTask = Task { [weak self] in
+            guard let self else {
+                return
+            }
+
+            await self.processQueue()
+        }
+    }
+
+    private func processQueue() async {
+        defer {
+            queueState.finishQueueIfDrained()
+            processingTask = nil
+        }
+
+        while !Task.isCancelled {
+            guard let batch = queueState.startNextBatch() else {
+                break
+            }
+
+            do {
+                let summary = try await processorClient.processImages(
+                    batch.imageURLs,
+                    batch.maxDimension
+                ) { [weak self] progress in
+                    Task { @MainActor [weak self] in
+                        self?.queueState.updateActiveBatch(id: batch.id, progress: progress)
+                    }
+                }
+
+                queueState.finishActiveBatch(id: batch.id, summary: summary)
+            } catch {
+                queueState.failActiveBatch(id: batch.id, errorDescription: error.localizedDescription)
+            }
+        }
+    }
+
+    private func validatedMaxDimension() -> Int {
+        let cleaned = maxDimensionText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let value = Int(cleaned), value > 0 {
+            return value
+        }
+
+        maxDimensionText = "2400"
+        return 2400
+    }
+
+    private func markDropFailure(_ error: Error) {
+        queueState.markDropFailure("Resize failed: \(error.localizedDescription)")
+    }
+}
+
+private extension Array where Element == NSItemProvider {
+    func loadFileURLs() async throws -> [URL] {
+        var urls: [URL] = []
+        for provider in self {
+            urls.append(try await provider.loadFileURL())
+        }
+        return urls
+    }
+}
+
+private extension NSItemProvider {
+    func loadFileURL() async throws -> URL {
+        try await withCheckedThrowingContinuation { continuation in
+            loadDataRepresentation(forTypeIdentifier: UTType.fileURL.identifier) { data, error in
+                if let error {
+                    continuation.resume(throwing: error)
+                    return
+                }
+
+                guard let data, let url = URL(dataRepresentation: data, relativeTo: nil) else {
+                    continuation.resume(throwing: CocoaError(.fileReadCorruptFile))
+                    return
+                }
+
+                continuation.resume(returning: url)
+            }
+        }
+    }
+}
