@@ -80,6 +80,12 @@ struct ContentView: View {
             Spacer()
 
             if viewModel.isProcessing {
+                Button(viewModel.isCancelling ? "Cancelling..." : "Cancel") {
+                    viewModel.cancelProcessing()
+                }
+                .buttonStyle(.bordered)
+                .disabled(viewModel.isCancelling)
+
                 ProgressView()
                     .controlSize(.small)
             }

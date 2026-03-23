@@ -295,6 +295,73 @@ struct ResizeViewModelTests {
         #expect(viewModel.displayStats.resizedImages == 1)
     }
 
+    @Test
+    @MainActor
+    func cancelsLongRunningQueueAndClearsPendingBatches() async throws {
+        let firstProgress = AsyncSignal()
+        let callLog = ProcessCallLog()
+
+        let client = ImageBatchProcessorClient(
+            discoverImageFiles: { items in items },
+            processImages: { imageURLs, maxDimension, progress in
+                _ = await callLog.record(urls: imageURLs, maxDimension: maxDimension)
+
+                var resizedImages = 0
+                for index in imageURLs.indices {
+                    try Task.checkCancellation()
+                    try await Task.sleep(nanoseconds: 40_000_000)
+
+                    resizedImages += 1
+                    progress(
+                        ResizeProgressUpdate(
+                            processedImages: index + 1,
+                            resizedImages: resizedImages,
+                            skippedImages: 0,
+                            failedImages: 0
+                        )
+                    )
+
+                    if index == 0 {
+                        await firstProgress.signal()
+                    }
+                }
+
+                return ResizeSummary(
+                    discoveredImages: imageURLs.count,
+                    resizedImages: resizedImages,
+                    skippedImages: 0,
+                    failedImages: 0
+                )
+            }
+        )
+
+        let viewModel = ResizeViewModel(processorClient: client)
+        await viewModel.enqueueDroppedFileURLs(
+            Self.makeURLs("cancel-a", "cancel-b", "cancel-c"),
+            maxDimension: 2400
+        )
+        await viewModel.enqueueDroppedFileURLs(
+            Self.makeURLs("cancel-queued"),
+            maxDimension: 1200
+        )
+
+        await firstProgress.wait()
+        viewModel.cancelProcessing()
+
+        try await Self.waitUntil { !viewModel.isProcessing }
+
+        let stats = viewModel.displayStats
+        #expect(stats.queuedImages == 0)
+        #expect(stats.failedImages == 0)
+        #expect(stats.resizedImages >= 1)
+        #expect(stats.resizedImages < 4)
+        #expect(viewModel.statusMessage.contains("Cancelled."))
+
+        let recordedCalls = await callLog.calls()
+        #expect(recordedCalls.count == 1)
+        #expect(recordedCalls[0].urls.map(\.lastPathComponent) == ["cancel-a", "cancel-b", "cancel-c"])
+    }
+
     @MainActor
     private static func waitUntil(
         timeoutNanoseconds: UInt64 = 2_000_000_000,

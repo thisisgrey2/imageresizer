@@ -51,7 +51,11 @@ final class ResizeViewModel: ObservableObject {
     }
 
     var isProcessing: Bool {
-        queueState.isBusy
+        queueState.isBusy || processingTask != nil
+    }
+
+    var isCancelling: Bool {
+        queueState.status == .cancelling
     }
 
     var displayStats: DisplayStats {
@@ -70,7 +74,7 @@ final class ResizeViewModel: ObservableObject {
         }
 
         let maxDimension = validatedMaxDimension()
-        queueState.resetForNewQueueIfIdle()
+        resetQueueIfCompletelyIdle()
         queueState.markLoadingDrop()
 
         Task { [weak self] in
@@ -90,7 +94,7 @@ final class ResizeViewModel: ObservableObject {
     }
 
     func enqueueDroppedFileURLs(_ urls: [URL], maxDimension: Int? = nil) async {
-        queueState.resetForNewQueueIfIdle()
+        resetQueueIfCompletelyIdle()
         queueState.markScanningDrop(itemCount: urls.count)
 
         do {
@@ -108,6 +112,15 @@ final class ResizeViewModel: ObservableObject {
         } catch {
             markDropFailure(error)
         }
+    }
+
+    func cancelProcessing() {
+        guard let processingTask else {
+            return
+        }
+
+        queueState.requestCancellation()
+        processingTask.cancel()
     }
 
     private func startProcessingIfNeeded() {
@@ -146,6 +159,12 @@ final class ResizeViewModel: ObservableObject {
                 }
 
                 queueState.finishActiveBatch(id: batch.id, summary: summary)
+                if Task.isCancelled {
+                    break
+                }
+            } catch is CancellationError {
+                queueState.cancelActiveBatch(id: batch.id)
+                break
             } catch {
                 queueState.failActiveBatch(id: batch.id, errorDescription: error.localizedDescription)
             }
@@ -176,6 +195,14 @@ final class ResizeViewModel: ObservableObject {
         }
 
         preferencesClient.saveMaxDimension(value)
+    }
+
+    private func resetQueueIfCompletelyIdle() {
+        guard processingTask == nil else {
+            return
+        }
+
+        queueState.resetForNewQueueIfIdle()
     }
 }
 

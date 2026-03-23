@@ -12,6 +12,7 @@ struct ResizeQueueBatch: Identifiable, Sendable {
         case queued
         case processing(ResizeBatchProgress)
         case completed(ResizeSummary)
+        case cancelled(ResizeBatchProgress)
     }
 
     let id: UUID
@@ -79,6 +80,8 @@ struct ResizeQueueState {
         case batchQueued(addedCount: Int)
         case noImagesFound
         case processing
+        case cancelling
+        case cancelled
         case failed(message: String)
         case completed
     }
@@ -88,7 +91,7 @@ struct ResizeQueueState {
     private(set) var status: Status = .idle
 
     var isBusy: Bool {
-        activeBatchID != nil || hasQueuedBatches || isDiscovering
+        activeBatchID != nil || hasQueuedBatches || isDiscovering || isCancelling
     }
 
     var displayStats: DisplayStats {
@@ -117,6 +120,10 @@ struct ResizeQueueState {
             return "No images found in the dropped items."
         case .processing:
             return progressLabel
+        case .cancelling:
+            return "Cancelling... \(processedImages) processed, \(resizedImages) resized, \(skippedImages) skipped, \(failedImages) failed."
+        case .cancelled:
+            return "Cancelled. \(processedImages) processed, \(resizedImages) resized, \(skippedImages) skipped, \(failedImages) failed."
         case let .failed(message):
             return message
         case .completed:
@@ -148,6 +155,23 @@ struct ResizeQueueState {
 
     mutating func markDropFailure(_ message: String) {
         status = .failed(message: message)
+    }
+
+    mutating func requestCancellation() {
+        batches.removeAll(where: { batch in
+            if case .queued = batch.state {
+                return true
+            }
+            return false
+        })
+
+        if activeBatchID != nil {
+            status = .cancelling
+        } else if totalImages > 0 {
+            status = .cancelled
+        } else {
+            status = .idle
+        }
     }
 
     mutating func enqueueBatch(imageURLs: [URL], maxDimension: Int) {
@@ -219,8 +243,22 @@ struct ResizeQueueState {
         status = .failed(message: "Batch failed: \(errorDescription)")
     }
 
+    mutating func cancelActiveBatch(id: UUID) {
+        guard activeBatchID == id, let batchIndex = batches.firstIndex(where: { $0.id == id }) else {
+            return
+        }
+
+        batches[batchIndex].state = .cancelled(currentProgress(for: batches[batchIndex]))
+        activeBatchID = nil
+        status = totalImages > 0 ? .cancelled : .idle
+    }
+
     mutating func finishQueueIfDrained() {
         guard !isBusy else {
+            return
+        }
+
+        if case .cancelled = status {
             return
         }
 
@@ -256,7 +294,10 @@ struct ResizeQueueState {
     }
 
     var queuedImages: Int {
-        max(totalImages - processedImages, 0)
+        if case .cancelled = status {
+            return 0
+        }
+        return max(totalImages - processedImages, 0)
     }
 
     private var hasQueuedBatches: Bool {
@@ -277,6 +318,13 @@ struct ResizeQueueState {
         }
     }
 
+    private var isCancelling: Bool {
+        if case .cancelling = status {
+            return true
+        }
+        return false
+    }
+
     private var progressLabel: String {
         "\(processedImages) of \(totalImages) processed. Resized \(resizedImages), skipped \(skippedImages), failed \(failedImages)."
     }
@@ -293,6 +341,8 @@ struct ResizeQueueState {
             return progress.processedImages
         case let .completed(summary):
             return summary.discoveredImages
+        case let .cancelled(progress):
+            return progress.processedImages
         }
     }
 
@@ -304,6 +354,8 @@ struct ResizeQueueState {
             return progress.resizedImages
         case let .completed(summary):
             return summary.resizedImages
+        case let .cancelled(progress):
+            return progress.resizedImages
         }
     }
 
@@ -315,6 +367,8 @@ struct ResizeQueueState {
             return progress.skippedImages
         case let .completed(summary):
             return summary.skippedImages
+        case let .cancelled(progress):
+            return progress.skippedImages
         }
     }
 
@@ -326,6 +380,8 @@ struct ResizeQueueState {
             return progress.failedImages
         case let .completed(summary):
             return summary.failedImages
+        case let .cancelled(progress):
+            return progress.failedImages
         }
     }
 
@@ -342,6 +398,8 @@ struct ResizeQueueState {
                 skippedImages: summary.skippedImages,
                 failedImages: summary.failedImages
             )
+        case let .cancelled(progress):
+            return progress
         }
     }
 }

@@ -114,10 +114,14 @@ struct ImageBatchProcessor: Sendable {
             }
 
             while let outcome = await group.next() {
+                if Task.isCancelled {
+                    group.cancelAll()
+                }
+
                 let update = await progressTracker.record(outcome)
                 progress?(update)
 
-                if nextIndex < imageURLs.count {
+                if !Task.isCancelled, nextIndex < imageURLs.count {
                     let url = imageURLs[nextIndex]
                     nextIndex += 1
                     addResizeTask(
@@ -127,6 +131,10 @@ struct ImageBatchProcessor: Sendable {
                     )
                 }
             }
+        }
+
+        if Task.isCancelled {
+            throw CancellationError()
         }
 
         return await progressTracker.summary()
