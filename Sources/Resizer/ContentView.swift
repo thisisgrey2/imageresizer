@@ -20,8 +20,12 @@ struct ContentView: View {
         static let pillVerticalPadding: CGFloat = 12
     }
 
-    @StateObject private var viewModel = ResizeViewModel()
+    @StateObject private var viewModel: ResizeViewModel
     @State private var isDropTargeted = false
+
+    init(viewModel: ResizeViewModel = ResizeViewModel()) {
+        _viewModel = StateObject(wrappedValue: viewModel)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Metrics.stackSpacing) {

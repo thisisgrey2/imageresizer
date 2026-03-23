@@ -6,11 +6,6 @@ struct ResizeSummary: Sendable {
     let resizedImages: Int
     let skippedImages: Int
     let failedImages: Int
-
-    func statusMessage() -> String {
-        let processedImages = resizedImages + skippedImages + failedImages
-        return "Finished. \(processedImages) processed, \(resizedImages) resized, \(skippedImages) skipped, \(failedImages) failed."
-    }
 }
 
 struct ResizeProgressUpdate: Sendable {
@@ -21,24 +16,76 @@ struct ResizeProgressUpdate: Sendable {
 }
 
 struct ImageBatchProcessor: Sendable {
+    private static let systemWritableTypeIdentifiers: Set<String> = {
+        let identifiers = CGImageDestinationCopyTypeIdentifiers() as? [String] ?? []
+        return Set(identifiers)
+    }()
+
+    private static let defaultMaximumConcurrentJobs = max(
+        1,
+        min(ProcessInfo.processInfo.activeProcessorCount, 4)
+    )
+
+    private let writableTypeIdentifiers: Set<String>
+    private let maximumConcurrentJobs: Int
+    private let resizeOperation: @Sendable (URL, Int) async throws -> ResizeOutcome
+
+    init(
+        writableTypeIdentifiers: Set<String> = Self.systemWritableTypeIdentifiers,
+        maximumConcurrentJobs: Int = Self.defaultMaximumConcurrentJobs,
+        resizeOperation: (@Sendable (URL, Int) async throws -> ResizeOutcome)? = nil
+    ) {
+        self.writableTypeIdentifiers = writableTypeIdentifiers
+        self.maximumConcurrentJobs = max(1, maximumConcurrentJobs)
+        self.resizeOperation = resizeOperation ?? { url, maxDimension in
+            try Self.liveResizeImageIfNeeded(
+                at: url,
+                maxDimension: maxDimension,
+                writableTypeIdentifiers: writableTypeIdentifiers
+            )
+        }
+    }
+
     func process(
         items: [URL],
         maxDimension: Int,
         progress: (@Sendable (ResizeProgressUpdate) -> Void)? = nil
-    ) throws -> ResizeSummary {
+    ) async throws -> ResizeSummary {
         let imageURLs = try discoverImageFiles(in: items)
-        return try process(imageURLs: imageURLs, maxDimension: maxDimension, progress: progress)
+        return try await process(
+            imageURLs: imageURLs,
+            maxDimension: maxDimension,
+            progress: progress
+        )
     }
 
     func process(
         imageURLs: [URL],
         maxDimension: Int,
         progress: (@Sendable (ResizeProgressUpdate) -> Void)? = nil
-    ) throws -> ResizeSummary {
-        var resized = 0
-        var skipped = 0
-        var failed = 0
+    ) async throws -> ResizeSummary {
+        guard maxDimension > 0 else {
+            throw ResizeError.invalidMaxDimension
+        }
 
+        guard !imageURLs.isEmpty else {
+            progress?(
+                ResizeProgressUpdate(
+                    processedImages: 0,
+                    resizedImages: 0,
+                    skippedImages: 0,
+                    failedImages: 0
+                )
+            )
+            return ResizeSummary(
+                discoveredImages: 0,
+                resizedImages: 0,
+                skippedImages: 0,
+                failedImages: 0
+            )
+        }
+
+        let progressTracker = ResizeProgressTracker(totalImages: imageURLs.count)
         progress?(
             ResizeProgressUpdate(
                 processedImages: 0,
@@ -48,50 +95,41 @@ struct ImageBatchProcessor: Sendable {
             )
         )
 
-        for (index, url) in imageURLs.enumerated() {
-            let processed = index + 1
-            do {
-                switch try resizeImageIfNeeded(at: url, maxDimension: maxDimension) {
-                case .resized:
-                    resized += 1
-                    progress?(
-                        ResizeProgressUpdate(
-                            processedImages: processed,
-                            resizedImages: resized,
-                            skippedImages: skipped,
-                            failedImages: failed
-                        )
-                    )
-                case .skipped:
-                    skipped += 1
-                    progress?(
-                        ResizeProgressUpdate(
-                            processedImages: processed,
-                            resizedImages: resized,
-                            skippedImages: skipped,
-                            failedImages: failed
-                        )
+        let concurrencyLimit = min(maximumConcurrentJobs, imageURLs.count)
+        var nextIndex = 0
+
+        await withTaskGroup(of: ResizeOutcome.self) { group in
+            for _ in 0..<concurrencyLimit {
+                guard nextIndex < imageURLs.count else {
+                    break
+                }
+
+                let url = imageURLs[nextIndex]
+                nextIndex += 1
+                addResizeTask(
+                    to: &group,
+                    url: url,
+                    maxDimension: maxDimension
+                )
+            }
+
+            while let outcome = await group.next() {
+                let update = await progressTracker.record(outcome)
+                progress?(update)
+
+                if nextIndex < imageURLs.count {
+                    let url = imageURLs[nextIndex]
+                    nextIndex += 1
+                    addResizeTask(
+                        to: &group,
+                        url: url,
+                        maxDimension: maxDimension
                     )
                 }
-            } catch {
-                failed += 1
-                progress?(
-                    ResizeProgressUpdate(
-                        processedImages: processed,
-                        resizedImages: resized,
-                        skippedImages: skipped,
-                        failedImages: failed
-                    )
-                )
             }
         }
 
-        return ResizeSummary(
-            discoveredImages: imageURLs.count,
-            resizedImages: resized,
-            skippedImages: skipped,
-            failedImages: failed
-        )
+        return await progressTracker.summary()
     }
 
     func discoverImageFiles(in items: [URL]) throws -> [URL] {
@@ -126,6 +164,21 @@ struct ImageBatchProcessor: Sendable {
         return uniqueURLs.sorted { $0.path < $1.path }
     }
 
+    private func addResizeTask(
+        to group: inout TaskGroup<ResizeOutcome>,
+        url: URL,
+        maxDimension: Int
+    ) {
+        let resizeOperation = self.resizeOperation
+        group.addTask {
+            do {
+                return try await resizeOperation(url, maxDimension)
+            } catch {
+                return .failed
+            }
+        }
+    }
+
     private static func isImageFile(_ url: URL) -> Bool {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else {
             return false
@@ -134,13 +187,25 @@ struct ImageBatchProcessor: Sendable {
         return CGImageSourceGetCount(source) > 0
     }
 
-    private func resizeImageIfNeeded(at url: URL, maxDimension: Int) throws -> ResizeOutcome {
+    private static func liveResizeImageIfNeeded(
+        at url: URL,
+        maxDimension: Int,
+        writableTypeIdentifiers: Set<String>
+    ) throws -> ResizeOutcome {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else {
             throw ResizeError.unreadableImage
         }
 
+        guard CGImageSourceGetCount(source) == 1 else {
+            throw ResizeError.multiframeImageUnsupported
+        }
+
         guard let sourceType = CGImageSourceGetType(source) else {
             throw ResizeError.unsupportedFormat
+        }
+
+        guard writableTypeIdentifiers.contains(sourceType as String) else {
+            return .skipped
         }
 
         let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
@@ -168,40 +233,102 @@ struct ImageBatchProcessor: Sendable {
         }
 
         let destinationURL = temporaryReplacementURL(for: url)
-        let metadata = NSMutableDictionary(dictionary: properties ?? [:])
-        metadata[kCGImagePropertyOrientation] = 1
+        let destinationProperties = sanitizedDestinationProperties(from: properties)
 
         guard let destination = CGImageDestinationCreateWithURL(destinationURL as CFURL, sourceType, 1, nil) else {
             throw ResizeError.destinationCreationFailed
         }
 
-        CGImageDestinationAddImage(destination, resizedImage, metadata)
+        CGImageDestinationAddImage(destination, resizedImage, destinationProperties)
 
         guard CGImageDestinationFinalize(destination) else {
             throw ResizeError.destinationFinalizeFailed
         }
 
-        _ = try FileManager.default.replaceItemAt(url, withItemAt: destinationURL)
+        do {
+            _ = try FileManager.default.replaceItemAt(url, withItemAt: destinationURL)
+        } catch {
+            try? FileManager.default.removeItem(at: destinationURL)
+            throw error
+        }
+
         return .resized
     }
 
-    private func temporaryReplacementURL(for originalURL: URL) -> URL {
-        let fileName = originalURL.deletingPathExtension().lastPathComponent
+    private static func sanitizedDestinationProperties(from properties: [CFString: Any]?) -> CFDictionary? {
+        guard let properties else {
+            return nil
+        }
+
+        let destinationProperties = NSMutableDictionary(dictionary: properties)
+        destinationProperties.removeObject(forKey: kCGImagePropertyPixelWidth)
+        destinationProperties.removeObject(forKey: kCGImagePropertyPixelHeight)
+        destinationProperties.removeObject(forKey: kCGImagePropertyFileSize)
+        destinationProperties[kCGImagePropertyOrientation] = 1
+        return destinationProperties
+    }
+
+    private static func temporaryReplacementURL(for originalURL: URL) -> URL {
         let ext = originalURL.pathExtension
+        let temporaryName = ".image-resizer-\(UUID().uuidString)"
         return originalURL.deletingLastPathComponent()
-            .appendingPathComponent("\(fileName)-resizer-\(UUID().uuidString)")
+            .appendingPathComponent(temporaryName)
             .appendingPathExtension(ext)
     }
 }
 
-private enum ResizeOutcome: Sendable {
+enum ResizeOutcome: Sendable {
     case resized
     case skipped
+    case failed
+}
+
+private actor ResizeProgressTracker {
+    private let totalImages: Int
+    private var processedImages = 0
+    private var resizedImages = 0
+    private var skippedImages = 0
+    private var failedImages = 0
+
+    init(totalImages: Int) {
+        self.totalImages = totalImages
+    }
+
+    func record(_ outcome: ResizeOutcome) -> ResizeProgressUpdate {
+        processedImages += 1
+
+        switch outcome {
+        case .resized:
+            resizedImages += 1
+        case .skipped:
+            skippedImages += 1
+        case .failed:
+            failedImages += 1
+        }
+
+        return ResizeProgressUpdate(
+            processedImages: processedImages,
+            resizedImages: resizedImages,
+            skippedImages: skippedImages,
+            failedImages: failedImages
+        )
+    }
+
+    func summary() -> ResizeSummary {
+        ResizeSummary(
+            discoveredImages: totalImages,
+            resizedImages: resizedImages,
+            skippedImages: skippedImages,
+            failedImages: failedImages
+        )
+    }
 }
 
 private enum ResizeError: LocalizedError {
+    case invalidMaxDimension
     case unreadableImage
     case unsupportedFormat
+    case multiframeImageUnsupported
     case missingDimensions
     case thumbnailCreationFailed
     case destinationCreationFailed
@@ -209,10 +336,14 @@ private enum ResizeError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
+        case .invalidMaxDimension:
+            return "The maximum dimension must be greater than zero."
         case .unreadableImage:
             return "The image could not be opened."
         case .unsupportedFormat:
             return "The image format is not supported for writing."
+        case .multiframeImageUnsupported:
+            return "Animated or multi-frame images are not currently supported."
         case .missingDimensions:
             return "The image dimensions could not be determined."
         case .thumbnailCreationFailed:

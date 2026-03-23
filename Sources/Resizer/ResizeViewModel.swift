@@ -13,27 +13,37 @@ struct ImageBatchProcessorClient: Sendable {
             }.value
         },
         processImages: { imageURLs, maxDimension, progress in
-            try await Task.detached(priority: .userInitiated) {
-                try ImageBatchProcessor().process(
+            try await ImageBatchProcessor().process(
                     imageURLs: imageURLs,
                     maxDimension: maxDimension,
                     progress: progress
                 )
-            }.value
         }
     )
 }
 
 @MainActor
 final class ResizeViewModel: ObservableObject {
-    @Published var maxDimensionText = "2400"
+    @Published var maxDimensionText: String {
+        didSet {
+            persistMaxDimensionIfValid(from: maxDimensionText)
+        }
+    }
     @Published private var queueState = ResizeQueueState()
 
     private let processorClient: ImageBatchProcessorClient
+    private let preferencesClient: AppPreferencesClient
     private var processingTask: Task<Void, Never>?
 
-    init(processorClient: ImageBatchProcessorClient = .live) {
+    init(
+        processorClient: ImageBatchProcessorClient = .live,
+        preferencesClient: AppPreferencesClient = .live
+    ) {
         self.processorClient = processorClient
+        self.preferencesClient = preferencesClient
+        self.maxDimensionText = String(
+            preferencesClient.loadMaxDimension() ?? AppPreferencesClient.defaultMaxDimension
+        )
     }
 
     var statusMessage: String {
@@ -46,6 +56,10 @@ final class ResizeViewModel: ObservableObject {
 
     var displayStats: DisplayStats {
         queueState.displayStats
+    }
+
+    var outputPolicyDescription: String {
+        preferencesClient.outputPolicy.description
     }
 
     func handleDrop(providers: [NSItemProvider]) -> Bool {
@@ -141,15 +155,27 @@ final class ResizeViewModel: ObservableObject {
     private func validatedMaxDimension() -> Int {
         let cleaned = maxDimensionText.trimmingCharacters(in: .whitespacesAndNewlines)
         if let value = Int(cleaned), value > 0 {
+            preferencesClient.saveMaxDimension(value)
             return value
         }
 
-        maxDimensionText = "2400"
-        return 2400
+        let fallbackValue = AppPreferencesClient.defaultMaxDimension
+        maxDimensionText = String(fallbackValue)
+        preferencesClient.saveMaxDimension(fallbackValue)
+        return fallbackValue
     }
 
     private func markDropFailure(_ error: Error) {
         queueState.markDropFailure("Resize failed: \(error.localizedDescription)")
+    }
+
+    private func persistMaxDimensionIfValid(from text: String) {
+        let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let value = Int(cleaned), value > 0 else {
+            return
+        }
+
+        preferencesClient.saveMaxDimension(value)
     }
 }
 

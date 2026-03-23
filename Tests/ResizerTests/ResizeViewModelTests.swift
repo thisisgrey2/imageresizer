@@ -5,6 +5,49 @@ import Testing
 struct ResizeViewModelTests {
     @Test
     @MainActor
+    func initializesMaxDimensionFromPreferences() {
+        let viewModel = ResizeViewModel(
+            processorClient: .immediateSuccess,
+            preferencesClient: .test(loadMaxDimension: 1800)
+        )
+
+        #expect(viewModel.maxDimensionText == "1800")
+        #expect(viewModel.outputPolicyDescription == "Original files are resized in place.")
+    }
+
+    @Test
+    @MainActor
+    func persistsValidMaxDimensionEdits() async throws {
+        let savedValues = SavedValuesRecorder()
+        let viewModel = ResizeViewModel(
+            processorClient: .immediateSuccess,
+            preferencesClient: .test(savedValues: savedValues)
+        )
+
+        viewModel.maxDimensionText = "1600"
+
+        #expect(savedValues.values() == [1600])
+    }
+
+    @Test
+    @MainActor
+    func invalidMaxDimensionFallsBackToDefaultAndPersistsIt() async throws {
+        let savedValues = SavedValuesRecorder()
+        let viewModel = ResizeViewModel(
+            processorClient: .immediateSuccess,
+            preferencesClient: .test(savedValues: savedValues)
+        )
+
+        viewModel.maxDimensionText = "0"
+        await viewModel.enqueueDroppedFileURLs(Self.makeURLs("fallback-test"))
+        try await Self.waitUntil { !viewModel.isProcessing }
+
+        #expect(viewModel.maxDimensionText == "2400")
+        #expect(savedValues.values().last == 2400)
+    }
+
+    @Test
+    @MainActor
     func processesSingleBatchToCompletion() async throws {
         let client = ImageBatchProcessorClient(
             discoverImageFiles: { items in items },
@@ -277,6 +320,47 @@ struct ResizeViewModelTests {
     }
 }
 
+private extension ImageBatchProcessorClient {
+    static var immediateSuccess: ImageBatchProcessorClient {
+        ImageBatchProcessorClient(
+            discoverImageFiles: { items in items },
+            processImages: { imageURLs, _, progress in
+                progress(
+                    ResizeProgressUpdate(
+                        processedImages: imageURLs.count,
+                        resizedImages: imageURLs.count,
+                        skippedImages: 0,
+                        failedImages: 0
+                    )
+                )
+                return ResizeSummary(
+                    discoveredImages: imageURLs.count,
+                    resizedImages: imageURLs.count,
+                    skippedImages: 0,
+                    failedImages: 0
+                )
+            }
+        )
+    }
+}
+
+private extension AppPreferencesClient {
+    static func test(
+        loadMaxDimension: Int? = nil,
+        savedValues: SavedValuesRecorder? = nil
+    ) -> AppPreferencesClient {
+        AppPreferencesClient(
+            loadMaxDimension: {
+                loadMaxDimension
+            },
+            saveMaxDimension: { value in
+                savedValues?.record(value)
+            },
+            outputPolicy: .replaceOriginal
+        )
+    }
+}
+
 private struct ProcessCall: Equatable, Sendable {
     let urls: [URL]
     let maxDimension: Int
@@ -327,6 +411,23 @@ private actor CallCounter {
     func increment() -> Int {
         value += 1
         return value
+    }
+}
+
+private final class SavedValuesRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var recordedValues: [Int] = []
+
+    func record(_ value: Int) {
+        lock.lock()
+        recordedValues.append(value)
+        lock.unlock()
+    }
+
+    func values() -> [Int] {
+        lock.lock()
+        defer { lock.unlock() }
+        return recordedValues
     }
 }
 
