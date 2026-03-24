@@ -14,10 +14,6 @@ struct ContentView: View {
         static let dropZonePadding: CGFloat = 32
         static let dropZoneMinHeight: CGFloat = 120
         static let dropZoneIdealHeight: CGFloat = 150
-        static let pillTextSize: CGFloat = 11
-        static let pillSpacing: CGFloat = 8
-        static let pillHorizontalPadding: CGFloat = 22
-        static let pillVerticalPadding: CGFloat = 12
     }
 
     @StateObject private var viewModel: ResizeViewModel

@@ -12,7 +12,6 @@ struct ResizeViewModelTests {
         )
 
         #expect(viewModel.maxDimensionText == "1800")
-        #expect(viewModel.outputPolicyDescription == "Original files are resized in place.")
     }
 
     @Test
@@ -422,8 +421,7 @@ private extension AppPreferencesClient {
             },
             saveMaxDimension: { value in
                 savedValues?.record(value)
-            },
-            outputPolicy: .replaceOriginal
+            }
         )
     }
 }

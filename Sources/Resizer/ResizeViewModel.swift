@@ -14,10 +14,10 @@ struct ImageBatchProcessorClient: Sendable {
         },
         processImages: { imageURLs, maxDimension, progress in
             try await ImageBatchProcessor().process(
-                    imageURLs: imageURLs,
-                    maxDimension: maxDimension,
-                    progress: progress
-                )
+                imageURLs: imageURLs,
+                maxDimension: maxDimension,
+                progress: progress
+            )
         }
     )
 }
@@ -62,20 +62,16 @@ final class ResizeViewModel: ObservableObject {
         queueState.displayStats
     }
 
-    var outputPolicyDescription: String {
-        preferencesClient.outputPolicy.description
-    }
-
     func handleDrop(providers: [NSItemProvider]) -> Bool {
         let supportedProviders = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }
         guard !supportedProviders.isEmpty else {
-            queueState.markDropFailure("Only files and folders from Finder are supported.")
+            queueState.setFailure("Only files and folders from Finder are supported.")
             return false
         }
 
-        let maxDimension = validatedMaxDimension()
-        resetQueueIfCompletelyIdle()
-        queueState.markLoadingDrop()
+        let maxDimension = resolvedMaxDimension()
+        resetIfIdle()
+        queueState.beginDropLoad()
 
         Task { [weak self] in
             guard let self else {
@@ -86,7 +82,7 @@ final class ResizeViewModel: ObservableObject {
                 let urls = try await supportedProviders.loadFileURLs()
                 await self.enqueueDroppedFileURLs(urls, maxDimension: maxDimension)
             } catch {
-                self.markDropFailure(error)
+                self.showDropError(error)
             }
         }
 
@@ -94,23 +90,23 @@ final class ResizeViewModel: ObservableObject {
     }
 
     func enqueueDroppedFileURLs(_ urls: [URL], maxDimension: Int? = nil) async {
-        resetQueueIfCompletelyIdle()
-        queueState.markScanningDrop(itemCount: urls.count)
+        resetIfIdle()
+        queueState.beginDropScan(itemCount: urls.count)
 
         do {
             let imageURLs = try await processorClient.discoverImageFiles(urls)
             guard !imageURLs.isEmpty else {
-                queueState.markNoImagesFound()
+                queueState.showNoImagesFound()
                 return
             }
 
             queueState.enqueueBatch(
                 imageURLs: imageURLs,
-                maxDimension: maxDimension ?? validatedMaxDimension()
+                maxDimension: maxDimension ?? resolvedMaxDimension()
             )
-            startProcessingIfNeeded()
+            startProcessing()
         } catch {
-            markDropFailure(error)
+            showDropError(error)
         }
     }
 
@@ -119,11 +115,11 @@ final class ResizeViewModel: ObservableObject {
             return
         }
 
-        queueState.requestCancellation()
+        queueState.cancelPendingWork()
         processingTask.cancel()
     }
 
-    private func startProcessingIfNeeded() {
+    private func startProcessing() {
         guard processingTask == nil else {
             return
         }
@@ -133,13 +129,13 @@ final class ResizeViewModel: ObservableObject {
                 return
             }
 
-            await self.processQueue()
+            await self.runQueue()
         }
     }
 
-    private func processQueue() async {
+    private func runQueue() async {
         defer {
-            queueState.finishQueueIfDrained()
+            queueState.finishIfIdle()
             processingTask = nil
         }
 
@@ -171,9 +167,8 @@ final class ResizeViewModel: ObservableObject {
         }
     }
 
-    private func validatedMaxDimension() -> Int {
-        let cleaned = maxDimensionText.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let value = Int(cleaned), value > 0 {
+    private func resolvedMaxDimension() -> Int {
+        if let value = parseMaxDimension(from: maxDimensionText) {
             preferencesClient.saveMaxDimension(value)
             return value
         }
@@ -184,20 +179,27 @@ final class ResizeViewModel: ObservableObject {
         return fallbackValue
     }
 
-    private func markDropFailure(_ error: Error) {
-        queueState.markDropFailure("Resize failed: \(error.localizedDescription)")
+    private func showDropError(_ error: Error) {
+        queueState.setFailure("Resize failed: \(error.localizedDescription)")
     }
 
     private func persistMaxDimensionIfValid(from text: String) {
-        let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let value = Int(cleaned), value > 0 else {
+        guard let value = parseMaxDimension(from: text) else {
             return
         }
 
         preferencesClient.saveMaxDimension(value)
     }
 
-    private func resetQueueIfCompletelyIdle() {
+    private func parseMaxDimension(from text: String) -> Int? {
+        let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let value = Int(cleaned), value > 0 else {
+            return nil
+        }
+        return value
+    }
+
+    private func resetIfIdle() {
         guard processingTask == nil else {
             return
         }

@@ -1,20 +1,8 @@
 import Foundation
 
-enum ResizeOutputPolicy: String, Sendable {
-    case replaceOriginal
-
-    var description: String {
-        switch self {
-        case .replaceOriginal:
-            return "Original files are resized in place."
-        }
-    }
-}
-
 struct AppPreferencesClient {
     let loadMaxDimension: @Sendable () -> Int?
     let saveMaxDimension: @Sendable (Int) -> Void
-    let outputPolicy: ResizeOutputPolicy
 
     static let defaultMaxDimension = 2400
 
@@ -25,8 +13,7 @@ struct AppPreferencesClient {
         },
         saveMaxDimension: { value in
             UserDefaults.standard.set(value, forKey: UserDefaultsKeys.maxDimension)
-        },
-        outputPolicy: .replaceOriginal
+        }
     )
 }
 

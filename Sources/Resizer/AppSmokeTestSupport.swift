@@ -163,8 +163,7 @@ struct AppSmokeTestConfiguration {
                 nil
             },
             saveMaxDimension: { _ in
-            },
-            outputPolicy: .replaceOriginal
+            }
         )
     }
 
