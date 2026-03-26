@@ -72,14 +72,15 @@ final class ResizeViewModel: ObservableObject {
         let maxDimension = resolvedMaxDimension()
         resetIfIdle()
         queueState.beginDropLoad()
+        let fileProviders = supportedProviders
 
-        Task { [weak self] in
+        Task { @MainActor [weak self] in
             guard let self else {
                 return
             }
 
             do {
-                let urls = try await supportedProviders.loadFileURLs()
+                let urls = try await fileProviders.loadFileURLs()
                 await self.enqueueDroppedFileURLs(urls, maxDimension: maxDimension)
             } catch {
                 self.showDropError(error)
@@ -208,6 +209,7 @@ final class ResizeViewModel: ObservableObject {
     }
 }
 
+@MainActor
 private extension Array where Element == NSItemProvider {
     func loadFileURLs() async throws -> [URL] {
         var urls: [URL] = []
@@ -218,6 +220,7 @@ private extension Array where Element == NSItemProvider {
     }
 }
 
+@MainActor
 private extension NSItemProvider {
     func loadFileURL() async throws -> URL {
         try await withCheckedThrowingContinuation { continuation in

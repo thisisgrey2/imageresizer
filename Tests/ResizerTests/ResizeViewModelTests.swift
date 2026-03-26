@@ -421,6 +421,11 @@ private extension AppPreferencesClient {
             },
             saveMaxDimension: { value in
                 savedValues?.record(value)
+            },
+            loadBundledCLIAppPath: {
+                nil
+            },
+            saveBundledCLIAppPath: { _ in
             }
         )
     }

@@ -1,13 +1,15 @@
+import Foundation
 import SwiftUI
 
-@main
 struct ImageResizerApp: App {
     private let smokeTestConfiguration: AppSmokeTestConfiguration?
     @StateObject private var viewModel: ResizeViewModel
+    private let terminalCommandManager: TerminalCommandManager?
 
     init() {
         let smokeTestConfiguration = AppSmokeTestConfiguration.current
         self.smokeTestConfiguration = smokeTestConfiguration
+        self.terminalCommandManager = smokeTestConfiguration == nil ? TerminalCommandManager() : nil
         _viewModel = StateObject(
             wrappedValue: ResizeViewModel(
                 processorClient: smokeTestConfiguration?.makeProcessorClient() ?? .live,
@@ -20,7 +22,8 @@ struct ImageResizerApp: App {
         WindowGroup("Image Resizer") {
             AppRootView(
                 viewModel: viewModel,
-                smokeTestConfiguration: smokeTestConfiguration
+                smokeTestConfiguration: smokeTestConfiguration,
+                terminalCommandManager: terminalCommandManager
             )
         }
         .windowResizability(.contentSize)
@@ -31,10 +34,14 @@ struct ImageResizerApp: App {
 private struct AppRootView: View {
     @ObservedObject var viewModel: ResizeViewModel
     let smokeTestConfiguration: AppSmokeTestConfiguration?
+    let terminalCommandManager: TerminalCommandManager?
     @State private var didStartSmokeTest = false
 
     var body: some View {
         ContentView(viewModel: viewModel)
+            .task {
+                refreshTerminalCommandIfPossible()
+            }
             .task {
                 guard let smokeTestConfiguration, !didStartSmokeTest else {
                     return
@@ -43,6 +50,19 @@ private struct AppRootView: View {
                 didStartSmokeTest = true
                 await smokeTestConfiguration.run(with: viewModel)
             }
+    }
+
+    private func refreshTerminalCommandIfPossible() {
+        guard let terminalCommandManager else {
+            return
+        }
+
+        do {
+            _ = try terminalCommandManager.refresh()
+        } catch {
+            // Keep failures invisible in the main UI. The next app launch can retry.
+            NSLog("ImageResizer terminal command refresh failed: %@", error.localizedDescription)
+        }
     }
 }
 

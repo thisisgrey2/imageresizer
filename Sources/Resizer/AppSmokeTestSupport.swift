@@ -163,6 +163,11 @@ struct AppSmokeTestConfiguration {
                 nil
             },
             saveMaxDimension: { _ in
+            },
+            loadBundledCLIAppPath: {
+                nil
+            },
+            saveBundledCLIAppPath: { _ in
             }
         )
     }
