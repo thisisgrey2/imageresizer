@@ -8,7 +8,7 @@ struct ContentView: View {
         static let headerSpacing: CGFloat = 8
         static let controlsSpacing: CGFloat = 12
         static let footerSpacing: CGFloat = 10
-        static let statsSpacing: CGFloat = 16
+        static let statsSpacing: CGFloat = 8
         static let dropZoneCornerRadius: CGFloat = 24
         static let dropZoneTextSpacing: CGFloat = 14
         static let dropZonePadding: CGFloat = 32
@@ -150,12 +150,12 @@ struct ContentView: View {
         let stats = viewModel.displayStats
 
         return HStack(spacing: Metrics.statsSpacing) {
-            StatPill(label: "Queued", value: "\(stats.queuedImages)")
             StatPill(
                 label: "Resized",
                 value: "\(stats.resizedImages)",
                 tone: .success
             )
+            StatPill(label: "Queued", value: "\(stats.queuedImages)")
             StatPill(label: "Skipped", value: "\(stats.skippedImages)")
             StatPill(
                 label: "Failed",
@@ -169,13 +169,10 @@ struct ContentView: View {
 
 private struct StatPill: View {
     private enum Metrics {
-        static let textSize: CGFloat = 11
         static let contentSpacing: CGFloat = 8
-        static let horizontalPadding: CGFloat = 22
+        static let horizontalPadding: CGFloat = 16
         static let verticalPadding: CGFloat = 12
     }
-
-    @Environment(\.colorScheme) private var colorScheme
 
     enum Tone {
         case `default`
@@ -190,48 +187,36 @@ private struct StatPill: View {
     var body: some View {
         HStack(spacing: Metrics.contentSpacing) {
             Text(label)
-                .foregroundStyle(labelColor)
             Text(value)
-                .fontWeight(.semibold)
                 .monospacedDigit()
-                .foregroundStyle(valueColor)
         }
-        .font(.system(size: Metrics.textSize, weight: .semibold))
+        .font(.body.weight(.semibold))
+        .foregroundStyle(foregroundColor)
         .padding(.horizontal, Metrics.horizontalPadding)
         .padding(.vertical, Metrics.verticalPadding)
         .background(backgroundColor, in: Capsule())
+        .fixedSize()
+    }
+
+    private var foregroundColor: Color {
+        switch tone {
+        case .default:
+            return .secondary
+        case .success:
+            return Color(nsColor: .systemGreen)
+        case .danger:
+            return Color(nsColor: .systemRed)
+        }
     }
 
     private var backgroundColor: Color {
         switch tone {
         case .default:
-            return colorScheme == .dark ? Color.white.opacity(0.06) : Color.black.opacity(0.08)
+            return Color.secondary.opacity(0.12)
         case .success:
-            return colorScheme == .dark ? Color.green.opacity(0.20) : Color.green.opacity(0.14)
+            return Color(nsColor: .systemGreen).opacity(0.14)
         case .danger:
-            return colorScheme == .dark ? Color.red.opacity(0.20) : Color.red.opacity(0.14)
-        }
-    }
-
-    private var labelColor: Color {
-        switch tone {
-        case .default:
-            return colorScheme == .dark ? Color.white.opacity(0.58) : Color.black.opacity(0.55)
-        case .success:
-            return colorScheme == .dark ? Color.green.opacity(0.92) : Color.green.opacity(0.88)
-        case .danger:
-            return colorScheme == .dark ? Color.red.opacity(0.92) : Color.red.opacity(0.88)
-        }
-    }
-
-    private var valueColor: Color {
-        switch tone {
-        case .default:
-            return colorScheme == .dark ? Color.white.opacity(0.82) : Color.black.opacity(0.82)
-        case .success:
-            return colorScheme == .dark ? Color.green.opacity(0.96) : Color.green.opacity(0.92)
-        case .danger:
-            return colorScheme == .dark ? Color.red.opacity(0.96) : Color.red.opacity(0.92)
+            return Color(nsColor: .systemRed).opacity(0.14)
         }
     }
 }

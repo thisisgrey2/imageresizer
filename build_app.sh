@@ -13,7 +13,6 @@ MACOS_DIR="$CONTENTS_DIR/MacOS"
 RESOURCES_DIR="$CONTENTS_DIR/Resources"
 CLI_DIR="$RESOURCES_DIR/cli"
 ICON_SOURCE="$ROOT_DIR/Assets/AppIcon.png"
-ICONSET_DIR="$ROOT_DIR/.build/AppIcon.iconset"
 ICON_OUTPUT="$RESOURCES_DIR/AppIcon.icns"
 
 require_file() {
@@ -36,18 +35,17 @@ require_tool() {
 }
 
 generate_app_icon() {
-    rm -rf "$ICONSET_DIR"
-    mkdir -p "$ICONSET_DIR"
+    ICON_SOURCE_ENV="$ICON_SOURCE" ICON_OUTPUT_ENV="$ICON_OUTPUT" python3 - <<'PY'
+from os import environ
+from PIL import Image
 
-    local base_sizes=(16 32 128 256 512)
-    for size in "${base_sizes[@]}"; do
-        local doubled_size=$((size * 2))
-        /usr/bin/sips -z "$size" "$size" "$ICON_SOURCE" --out "$ICONSET_DIR/icon_${size}x${size}.png" >/dev/null
-        /usr/bin/sips -z "$doubled_size" "$doubled_size" "$ICON_SOURCE" --out "$ICONSET_DIR/icon_${size}x${size}@2x.png" >/dev/null
-    done
+icon_source = environ["ICON_SOURCE_ENV"]
+icon_output = environ["ICON_OUTPUT_ENV"]
+sizes = [(16, 16), (32, 32), (64, 64), (128, 128), (256, 256), (512, 512), (1024, 1024)]
 
-    /usr/bin/iconutil -c icns "$ICONSET_DIR" -o "$ICON_OUTPUT"
-    rm -rf "$ICONSET_DIR"
+image = Image.open(icon_source)
+image.save(icon_output, format="ICNS", sizes=sizes)
+PY
 }
 
 write_cli_guide() {
@@ -99,8 +97,7 @@ EOF
 require_file "$ICON_SOURCE" "app icon source PNG"
 require_file "$ROOT_DIR/Resources/Info.plist" "Info.plist"
 require_tool swift
-require_tool /usr/bin/sips
-require_tool /usr/bin/iconutil
+require_tool python3
 
 cd "$ROOT_DIR"
 swift build -c release
