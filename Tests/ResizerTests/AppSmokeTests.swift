@@ -42,10 +42,18 @@ struct AppSmokeTests {
         ])
     }
 
+    @Test
+    func closingOneWindowCancelsOnlyItsQueue() throws {
+        let result = try runSmokeScenario("windows")
+        #expect(result.snapshot.statusMessage.hasPrefix("Cancelled."))
+        #expect(result.processorCalls.map(\.maxDimension) == [800, 2400])
+    }
+
     private func runSmokeScenario(_ scenario: String) throws -> AppSmokeTestResult {
         let outputURL = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString)
             .appendingPathExtension("json")
+        defer { try? FileManager.default.removeItem(at: outputURL) }
 
         let process = Process()
         process.executableURL = try locateAppExecutable()
@@ -76,7 +84,7 @@ struct AppSmokeTests {
     }
 
     private func locateAppExecutable() throws -> URL {
-        let buildDirectory = repositoryRootURL.appendingPathComponent(".build/arm64-apple-macosx")
+        let buildDirectory = repositoryRootURL.appendingPathComponent(".build")
         let candidates = [
             buildDirectory.appendingPathComponent("debug/ImageResizer"),
             buildDirectory.appendingPathComponent("release/ImageResizer")

@@ -3,25 +3,17 @@ import SwiftUI
 
 struct ImageResizerApp: App {
     private let smokeTestConfiguration: AppSmokeTestConfiguration?
-    @StateObject private var viewModel: ResizeViewModel
     private let terminalCommandManager: TerminalCommandManager?
 
     init() {
         let smokeTestConfiguration = AppSmokeTestConfiguration.current
         self.smokeTestConfiguration = smokeTestConfiguration
         self.terminalCommandManager = smokeTestConfiguration == nil ? TerminalCommandManager() : nil
-        _viewModel = StateObject(
-            wrappedValue: ResizeViewModel(
-                processorClient: smokeTestConfiguration?.makeProcessorClient() ?? .live,
-                preferencesClient: smokeTestConfiguration?.makePreferencesClient() ?? .live
-            )
-        )
     }
 
     var body: some Scene {
-        WindowGroup("Image Resizer") {
+        WindowGroup("Image Resizer", id: "resize") {
             AppRootView(
-                viewModel: viewModel,
                 smokeTestConfiguration: smokeTestConfiguration,
                 terminalCommandManager: terminalCommandManager
             )
@@ -32,10 +24,22 @@ struct ImageResizerApp: App {
 }
 
 private struct AppRootView: View {
-    @ObservedObject var viewModel: ResizeViewModel
+    @StateObject private var viewModel: ResizeViewModel
     let smokeTestConfiguration: AppSmokeTestConfiguration?
     let terminalCommandManager: TerminalCommandManager?
+    @Environment(\.openWindow) private var openWindow
     @State private var didStartSmokeTest = false
+
+    init(smokeTestConfiguration: AppSmokeTestConfiguration?, terminalCommandManager: TerminalCommandManager?) {
+        self.smokeTestConfiguration = smokeTestConfiguration
+        self.terminalCommandManager = terminalCommandManager
+        _viewModel = StateObject(
+            wrappedValue: ResizeViewModel(
+                processorClient: smokeTestConfiguration?.makeProcessorClient() ?? .live,
+                preferencesClient: smokeTestConfiguration?.makePreferencesClient() ?? .live
+            )
+        )
+    }
 
     var body: some View {
         ContentView(viewModel: viewModel)
@@ -48,7 +52,7 @@ private struct AppRootView: View {
                 }
 
                 didStartSmokeTest = true
-                await smokeTestConfiguration.run(with: viewModel)
+                await smokeTestConfiguration.run(with: viewModel, openWindow: openWindow)
             }
     }
 

@@ -361,6 +361,34 @@ struct ResizeViewModelTests {
         #expect(recordedCalls[0].urls.map(\.lastPathComponent) == ["cancel-a", "cancel-b", "cancel-c"])
     }
 
+    @Test
+    @MainActor
+    func cancellationDuringDiscoveryDiscardsLateResults() async {
+        let started = AsyncSignal()
+        let finish = AsyncSignal()
+        let client = ImageBatchProcessorClient(
+            discoverImageFiles: { urls in
+                await started.signal()
+                await finish.wait()
+                return urls
+            },
+            processImages: { _, _, _ in
+                Issue.record("Cancelled discovery started resizing")
+                throw CancellationError()
+            }
+        )
+        let model = ResizeViewModel(processorClient: client)
+        let task = Task { await model.enqueueDroppedFileURLs(Self.makeURLs("pending"), maxDimension: 100) }
+        await started.wait()
+        model.cancelProcessing()
+        #expect(model.isCancelling)
+        #expect(model.isProcessing)
+        await finish.signal()
+        await task.value
+        #expect(!model.isProcessing)
+        #expect(model.displayStats.queuedImages == 0)
+    }
+
     @MainActor
     private static func waitUntil(
         timeoutNanoseconds: UInt64 = 2_000_000_000,

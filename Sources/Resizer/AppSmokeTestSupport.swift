@@ -50,6 +50,13 @@ enum AppSmokeTestError: LocalizedError {
 }
 
 actor AppSmokeTestRecorder {
+    private(set) var models: [ResizeViewModel] = []
+
+    func register(_ model: ResizeViewModel) -> Bool {
+        models.append(model)
+        return models.count == 1
+    }
+
     private var calls: [AppSmokeTestResult.ProcessorCall] = []
 
     func record(imageURLs: [URL], maxDimension: Int) {
@@ -69,6 +76,7 @@ actor AppSmokeTestRecorder {
 
 struct AppSmokeTestConfiguration {
     enum Scenario: String {
+        case windows
         case launch
         case queueAppend = "queue-append"
     }
@@ -172,7 +180,9 @@ struct AppSmokeTestConfiguration {
         )
     }
 
-    func run(with viewModel: ResizeViewModel) async {
+    @MainActor
+    func run(with viewModel: ResizeViewModel, openWindow: OpenWindowAction) async {
+        guard await recorder.register(viewModel) else { return }
         do {
             if let startupError {
                 throw startupError
@@ -181,6 +191,8 @@ struct AppSmokeTestConfiguration {
             _ = try await waitForWindow()
 
             switch scenario {
+            case .windows:
+                try await runWindowsScenario(first: viewModel, openWindow: openWindow)
             case .launch:
                 break
             case .queueAppend:
@@ -200,6 +212,34 @@ struct AppSmokeTestConfiguration {
 
         await MainActor.run {
             NSApp.terminate(nil)
+        }
+    }
+
+    @MainActor
+    private func runWindowsScenario(first: ResizeViewModel, openWindow: OpenWindowAction) async throws {
+        let window = try await waitForWindow()
+        first.maxDimensionText = "800"
+        let urls = (0..<60).map { URL(fileURLWithPath: "/tmp/first-\($0).png") }
+        await first.enqueueDroppedFileURLs(urls)
+        openWindow(id: "resize")
+        let deadline = ContinuousClock.now + .seconds(2)
+        while await recorder.models.count < 2 {
+            guard ContinuousClock.now < deadline else { throw AppSmokeTestError.windowNotFound }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let second = await recorder.models[1]
+        guard !second.isProcessing, second.maxDimensionText == "2400", first.isProcessing else {
+            throw AppSmokeTestError.timedOutWaiting("independent window state")
+        }
+        await second.enqueueDroppedFileURLs([URL(fileURLWithPath: "/tmp/second.png")])
+        window.performClose(nil)
+        try await waitUntil("close confirmation") { window.attachedSheet != nil }
+        if let sheet = window.attachedSheet {
+            window.endSheet(sheet, returnCode: .alertSecondButtonReturn)
+        }
+        try await waitUntil("independent cancellation") {
+            !window.isVisible && !first.isProcessing && !second.isProcessing &&
+                second.displayStats.resizedImages == 1 && first.maxDimensionText == "800"
         }
     }
 

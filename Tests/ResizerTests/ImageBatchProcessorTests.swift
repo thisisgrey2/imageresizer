@@ -195,6 +195,68 @@ struct ImageBatchProcessorTests {
         #expect(updates.map(\.processedImages) == [0, 1, 2, 3, 4, 5, 6])
     }
 
+    @Test
+    func reservesOverlappingFoldersAndAliasesUntilRelease() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let folder = root.appendingPathComponent("inputs")
+        try files.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: root) }
+        let image = folder.appendingPathComponent("large.png")
+        let link = root.appendingPathComponent("alias.png")
+        let hardLink = root.appendingPathComponent("hard.png")
+        try Self.writePNG(width: 600, height: 300, to: image)
+        try files.createSymbolicLink(at: link, withDestinationURL: image)
+        try files.linkItem(at: image, to: hardLink)
+        let reservations = ResizeReservations()
+        let owner = UUID()
+        #expect(try reservations.discover([folder], job: owner).count == 1)
+        for item in [root, folder, image, link, hardLink] {
+            #expect(throws: ResizeConflict.self) {
+                try reservations.discover([item], job: UUID())
+            }
+        }
+        reservations.release(job: owner)
+        #expect(try reservations.discover([image], job: UUID()).count == 1)
+    }
+
+    @Test
+    @MainActor
+    func liveWindowsResizeMixedSizesIndependently() async throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try files.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: root) }
+        let windows = (0..<5).map { _ in ResizeViewModel() }
+        for index in windows.indices {
+            let folder = root.appendingPathComponent(String(index))
+            try files.createDirectory(at: folder, withIntermediateDirectories: true)
+            try Self.writePNG(width: 1400, height: 800, to: folder.appendingPathComponent("large.png"))
+            try Self.writePNG(width: 100, height: 80, to: folder.appendingPathComponent("small.png"))
+        }
+        await withTaskGroup(of: Void.self) { group in
+            for (index, model) in windows.enumerated() {
+                group.addTask {
+                    await model.enqueueDroppedFileURLs([root.appendingPathComponent(String(index))],
+                                                       maxDimension: 300 + index * 100)
+                }
+            }
+        }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while windows.contains(where: { $0.isProcessing }) && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        for (index, model) in windows.enumerated() {
+            #expect(!model.isProcessing)
+            #expect(model.displayStats.resizedImages == 1)
+            #expect(model.displayStats.skippedImages == 1)
+            let url = root.appendingPathComponent("\(index)/large.png")
+            let source = try #require(CGImageSourceCreateWithURL(url as CFURL, nil))
+            let props = try #require(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])
+            #expect(props[kCGImagePropertyPixelWidth] as? Int == 300 + index * 100)
+        }
+    }
+
     private static func writePNG(width: Int, height: Int, to url: URL) throws {
         try writeImage(width: width, height: height, color: CGColor(red: 0.15, green: 0.55, blue: 0.9, alpha: 1), to: url, typeIdentifier: UTType.png.identifier)
     }

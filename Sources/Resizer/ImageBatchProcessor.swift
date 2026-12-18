@@ -98,7 +98,7 @@ struct ImageBatchProcessor: Sendable {
         let concurrencyLimit = min(maximumConcurrentJobs, imageURLs.count)
         var nextIndex = 0
 
-        await withTaskGroup(of: ResizeOutcome.self) { group in
+        await withTaskGroup(of: ResizeOutcome?.self) { group in
             for _ in 0..<concurrencyLimit {
                 guard nextIndex < imageURLs.count else {
                     break
@@ -118,6 +118,7 @@ struct ImageBatchProcessor: Sendable {
                     group.cancelAll()
                 }
 
+                guard let outcome else { continue }
                 let update = await progressTracker.record(outcome)
                 progress?(update)
 
@@ -145,6 +146,7 @@ struct ImageBatchProcessor: Sendable {
         var uniqueURLs = Set<URL>()
 
         for item in items {
+            try Task.checkCancellation()
             var isDirectory: ObjCBool = false
             guard fileManager.fileExists(atPath: item.path, isDirectory: &isDirectory) else {
                 continue
@@ -158,6 +160,7 @@ struct ImageBatchProcessor: Sendable {
                 )
 
                 while let child = enumerator?.nextObject() as? URL {
+                    try Task.checkCancellation()
                     let values = try child.resourceValues(forKeys: [.isRegularFileKey])
                     guard values.isRegularFile == true, Self.isImageFile(child) else {
                         continue
@@ -173,7 +176,7 @@ struct ImageBatchProcessor: Sendable {
     }
 
     private func addResizeTask(
-        to group: inout TaskGroup<ResizeOutcome>,
+        to group: inout TaskGroup<ResizeOutcome?>,
         url: URL,
         maxDimension: Int
     ) {
@@ -181,6 +184,8 @@ struct ImageBatchProcessor: Sendable {
         group.addTask {
             do {
                 return try await resizeOperation(url, maxDimension)
+            } catch is CancellationError {
+                return nil
             } catch {
                 return .failed
             }
@@ -193,6 +198,15 @@ struct ImageBatchProcessor: Sendable {
         }
 
         return CGImageSourceGetCount(source) > 0
+    }
+
+    static func scheduled(job: UUID) -> Self {
+        let operation = Self().resizeOperation
+        return Self(maximumConcurrentJobs: 1) { url, dimension in
+            try await ResizeScheduler.shared.run(job: job) {
+                try await operation(url, dimension)
+            }
+        }
     }
 
     private static func liveResizeImageIfNeeded(

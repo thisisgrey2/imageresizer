@@ -6,20 +6,24 @@ struct ImageBatchProcessorClient: Sendable {
     let discoverImageFiles: @Sendable ([URL]) async throws -> [URL]
     let processImages: @Sendable ([URL], Int, @escaping @Sendable (ResizeProgressUpdate) -> Void) async throws -> ResizeSummary
 
-    static let live = ImageBatchProcessorClient(
-        discoverImageFiles: { items in
-            try await Task.detached(priority: .userInitiated) {
-                try ImageBatchProcessor().discoverImageFiles(in: items)
-            }.value
-        },
-        processImages: { imageURLs, maxDimension, progress in
-            try await ImageBatchProcessor().process(
-                imageURLs: imageURLs,
-                maxDimension: maxDimension,
-                progress: progress
-            )
-        }
-    )
+    var releaseReservations: @Sendable () -> Void = {}
+
+    static var live: Self {
+        let job = UUID()
+        return Self(
+            discoverImageFiles: { items in
+                try await ResizeScheduler.shared.run(job: job) {
+                    try ResizeReservations.shared.discover(items, job: job)
+                }
+            },
+            processImages: { imageURLs, maxDimension, progress in
+                try await ImageBatchProcessor.scheduled(job: job).process(
+                    imageURLs: imageURLs, maxDimension: maxDimension, progress: progress
+                )
+            },
+            releaseReservations: { ResizeReservations.shared.release(job: job) }
+        )
+    }
 }
 
 @MainActor
@@ -33,7 +37,10 @@ final class ResizeViewModel: ObservableObject {
 
     private let processorClient: ImageBatchProcessorClient
     private let preferencesClient: AppPreferencesClient
-    private var processingTask: Task<Void, Never>?
+    @Published private var preparations: [UUID: Task<Void, Never>] = [:]
+    @Published private(set) var isCancelling = false
+    private var lastPreparation: Task<Void, Never>?
+    @Published private var processingTask: Task<Void, Never>?
 
     init(
         processorClient: ImageBatchProcessorClient = .live,
@@ -47,15 +54,15 @@ final class ResizeViewModel: ObservableObject {
     }
 
     var statusMessage: String {
-        queueState.statusMessage
+        if isCancelling { return "Cancelling..." }
+        if !preparations.isEmpty && processingTask == nil && !queueState.isBusy {
+            return "Preparing dropped items..."
+        }
+        return queueState.statusMessage
     }
 
     var isProcessing: Bool {
-        queueState.isBusy || processingTask != nil
-    }
-
-    var isCancelling: Bool {
-        queueState.status == .cancelling
+        !preparations.isEmpty || processingTask != nil
     }
 
     var displayStats: DisplayStats {
@@ -69,55 +76,70 @@ final class ResizeViewModel: ObservableObject {
             return false
         }
 
-        let maxDimension = resolvedMaxDimension()
-        resetIfIdle()
-        queueState.beginDropLoad()
-        let fileProviders = supportedProviders
-
-        Task { @MainActor [weak self] in
-            guard let self else {
-                return
-            }
-
-            do {
-                let urls = try await fileProviders.loadFileURLs()
-                await self.enqueueDroppedFileURLs(urls, maxDimension: maxDimension)
-            } catch {
-                self.showDropError(error)
-            }
+        guard !isCancelling else { return false }
+        prepare(maxDimension: resolvedMaxDimension()) {
+            try await supportedProviders.loadFileURLs()
         }
-
         return true
     }
 
     func enqueueDroppedFileURLs(_ urls: [URL], maxDimension: Int? = nil) async {
+        guard !isCancelling else { return }
+        await prepare(maxDimension: maxDimension ?? resolvedMaxDimension()) { urls }.value
+    }
+
+    @discardableResult
+    private func prepare(
+        maxDimension: Int, load: @escaping @MainActor () async throws -> [URL]
+    ) -> Task<Void, Never> {
         resetIfIdle()
-        queueState.beginDropScan(itemCount: urls.count)
-
-        do {
-            let imageURLs = try await processorClient.discoverImageFiles(urls)
-            guard !imageURLs.isEmpty else {
-                queueState.showNoImagesFound()
-                return
+        queueState.beginDropLoad()
+        let id = UUID()
+        let previous = lastPreparation
+        let task = Task {
+            defer {
+                preparations[id] = nil
+                if preparations.isEmpty { lastPreparation = nil }
+                finishWorkIfIdle()
             }
-
-            queueState.enqueueBatch(
-                imageURLs: imageURLs,
-                maxDimension: maxDimension ?? resolvedMaxDimension()
-            )
-            startProcessing()
-        } catch {
-            showDropError(error)
+            do {
+                await previous?.value
+                try Task.checkCancellation()
+                let urls = try await load()
+                try Task.checkCancellation()
+                queueState.beginDropScan(itemCount: urls.count)
+                let images = try await processorClient.discoverImageFiles(urls)
+                try Task.checkCancellation()
+                guard !images.isEmpty else {
+                    queueState.showNoImagesFound()
+                    return
+                }
+                queueState.enqueueBatch(imageURLs: images, maxDimension: maxDimension)
+                startProcessing()
+            } catch {
+                if !Task.isCancelled { showDropError(error) }
+            }
         }
+        preparations[id] = task
+        lastPreparation = task
+        return task
     }
 
     func cancelProcessing() {
-        guard let processingTask else {
-            return
-        }
-
+        guard isProcessing else { return }
+        isCancelling = true
         queueState.cancelPendingWork()
-        processingTask.cancel()
+        for task in preparations.values { task.cancel() }
+        processingTask?.cancel()
+    }
+
+    private func finishWorkIfIdle() {
+        guard !isProcessing else { return }
+        processorClient.releaseReservations()
+        if isCancelling {
+            queueState.cancelPendingWork()
+            isCancelling = false
+        }
     }
 
     private func startProcessing() {
@@ -125,19 +147,15 @@ final class ResizeViewModel: ObservableObject {
             return
         }
 
-        processingTask = Task { [weak self] in
-            guard let self else {
-                return
-            }
-
-            await self.runQueue()
-        }
+        // Keep the job alive through cleanup even if its window closes immediately.
+        processingTask = Task { await runQueue() }
     }
 
     private func runQueue() async {
         defer {
             queueState.finishIfIdle()
             processingTask = nil
+            finishWorkIfIdle()
         }
 
         while !Task.isCancelled {
@@ -201,7 +219,7 @@ final class ResizeViewModel: ObservableObject {
     }
 
     private func resetIfIdle() {
-        guard processingTask == nil else {
+        guard !isProcessing else {
             return
         }
 
@@ -214,6 +232,7 @@ private extension Array where Element == NSItemProvider {
     func loadFileURLs() async throws -> [URL] {
         var urls: [URL] = []
         for provider in self {
+            try Task.checkCancellation()
             urls.append(try await provider.loadFileURL())
         }
         return urls

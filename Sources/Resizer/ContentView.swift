@@ -16,12 +16,8 @@ struct ContentView: View {
         static let dropZoneIdealHeight: CGFloat = 150
     }
 
-    @StateObject private var viewModel: ResizeViewModel
+    @ObservedObject var viewModel: ResizeViewModel
     @State private var isDropTargeted = false
-
-    init(viewModel: ResizeViewModel = ResizeViewModel()) {
-        _viewModel = StateObject(wrappedValue: viewModel)
-    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Metrics.stackSpacing) {
@@ -47,7 +43,7 @@ struct ContentView: View {
                 endPoint: .bottomTrailing
             )
         )
-        .background(WindowConfigurator())
+        .background(WindowConfigurator(viewModel: viewModel))
     }
 
     private var header: some View {
@@ -222,25 +218,65 @@ private struct StatPill: View {
 }
 
 private struct WindowConfigurator: NSViewRepresentable {
+    let viewModel: ResizeViewModel
+
+    func makeCoordinator() -> CloseDelegate { CloseDelegate(viewModel) }
+
+    @MainActor
+    final class CloseDelegate: NSObject, NSWindowDelegate {
+        nonisolated(unsafe) weak var original: NSWindowDelegate?
+        let model: ResizeViewModel
+
+        init(_ model: ResizeViewModel) { self.model = model }
+
+        override nonisolated func responds(to selector: Selector!) -> Bool {
+            super.responds(to: selector) || original?.responds(to: selector) == true
+        }
+
+        override nonisolated func forwardingTarget(for selector: Selector!) -> Any? {
+            original
+        }
+
+        func windowShouldClose(_ sender: NSWindow) -> Bool {
+            guard model.isProcessing else { return original?.windowShouldClose?(sender) ?? true }
+            guard sender.attachedSheet == nil else { return false }
+            let alert = NSAlert()
+            alert.messageText = "Stop resizing and close this window?"
+            alert.informativeText = "The current image may finish. Completed changes will be kept. Other windows will continue."
+            alert.addButton(withTitle: "Keep Open")
+            alert.addButton(withTitle: "Stop and Close")
+            alert.beginSheetModal(for: sender) { response in
+                guard response == .alertSecondButtonReturn else { return }
+                self.model.cancelProcessing()
+                sender.close()
+            }
+            return false
+        }
+    }
+
     func makeNSView(context: Context) -> NSView {
         let view = NSView(frame: .zero)
         DispatchQueue.main.async {
-            configureWindow(for: view)
+            configureWindow(for: view, delegate: context.coordinator)
         }
         return view
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {
         DispatchQueue.main.async {
-            configureWindow(for: nsView)
+            configureWindow(for: nsView, delegate: context.coordinator)
         }
     }
 
-    private func configureWindow(for view: NSView) {
+    private func configureWindow(for view: NSView, delegate: CloseDelegate) {
         guard let window = view.window else {
             return
         }
 
+        if window.delegate !== delegate {
+            delegate.original = window.delegate
+            window.delegate = delegate
+        }
         let fixedSize = NSSize(width: WindowMetrics.size.width, height: WindowMetrics.size.height)
 
         window.minSize = fixedSize
