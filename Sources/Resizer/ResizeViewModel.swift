@@ -4,7 +4,7 @@ import UniformTypeIdentifiers
 
 struct ImageBatchProcessorClient: Sendable {
     let discoverImageFiles: @Sendable ([URL]) async throws -> [URL]
-    let processImages: @Sendable ([URL], Int, @escaping @Sendable (ResizeProgressUpdate) -> Void) async throws -> ResizeSummary
+    let processImages: @Sendable ([URL], Int, @escaping @Sendable (ResizeProgressUpdate) async -> Void) async throws -> ResizeSummary
 
     var releaseReservations: @Sendable () -> Void = {}
 
@@ -65,8 +65,29 @@ final class ResizeViewModel: ObservableObject {
         !preparations.isEmpty || processingTask != nil
     }
 
+    var activityLog: [ResizeActivity] {
+        queueState.activityLog
+    }
+
     var displayStats: DisplayStats {
         queueState.displayStats
+    }
+
+    var savedSpaceSummary: SavedSpaceSummary? {
+        let stats = queueState.displayStats
+        guard stats.originalTotalBytes > 0 else {
+            return nil
+        }
+
+        let savedBytes = stats.originalTotalBytes - stats.finalTotalBytes
+        let savingsRatio = Double(savedBytes) / Double(stats.originalTotalBytes)
+
+        return SavedSpaceSummary(
+            originalSizeText: DataSizeFormatter.string(for: stats.originalTotalBytes),
+            finalSizeText: DataSizeFormatter.string(for: stats.finalTotalBytes),
+            savingsPercentText: String(Int((savingsRatio * 100).rounded())),
+            savingsSizeText: DataSizeFormatter.string(for: savedBytes)
+        )
     }
 
     func handleDrop(providers: [NSItemProvider]) -> Bool {
@@ -168,7 +189,7 @@ final class ResizeViewModel: ObservableObject {
                     batch.imageURLs,
                     batch.maxDimension
                 ) { [weak self] progress in
-                    Task { @MainActor [weak self] in
+                    await MainActor.run {
                         self?.queueState.updateActiveBatch(id: batch.id, progress: progress)
                     }
                 }
@@ -219,11 +240,48 @@ final class ResizeViewModel: ObservableObject {
     }
 
     private func resetIfIdle() {
-        guard !isProcessing else {
-            return
+        guard !isProcessing else { return }
+        queueState.resetForNewQueueIfIdle()
+    }
+}
+
+struct SavedSpaceSummary: Equatable {
+    let originalSizeText: String
+    let finalSizeText: String
+    let savingsPercentText: String
+    let savingsSizeText: String
+}
+
+extension ResizeActivity {
+    var logLine: String {
+        switch outcome {
+        case let .resized(before, after):
+            return "[RESIZED]  \(url.path)  \(DataSizeFormatter.string(for: before)) → \(DataSizeFormatter.string(for: after))"
+        case let .skipped(_, reason):
+            return "[SKIPPED]  \(url.path)  \(reason)"
+        case let .failed(_, _, reason):
+            return "[FAILED]  \(url.path)  \(reason)"
+        }
+    }
+}
+
+private enum DataSizeFormatter {
+    private static let locale = Locale(identifier: "en_US_POSIX")
+    private static let bytesPerMegabyte = 1_000_000.0
+    private static let bytesPerGigabyte = 1_000_000_000.0
+    private static let wholeMegabyteThreshold: Int64 = 200_000_000
+    private static let gigabyteThreshold: Int64 = 1_000_000_000
+
+    static func string(for bytes: Int64) -> String {
+        let absoluteBytes = abs(bytes)
+
+        if absoluteBytes >= gigabyteThreshold {
+            return String(format: "%.2f GB", locale: locale, Double(bytes) / bytesPerGigabyte)
         }
 
-        queueState.resetForNewQueueIfIdle()
+        let megabytes = Double(bytes) / bytesPerMegabyte
+        let format = absoluteBytes >= wholeMegabyteThreshold ? "%.0f MB" : "%.2f MB"
+        return String(format: format, locale: locale, megabytes)
     }
 }
 

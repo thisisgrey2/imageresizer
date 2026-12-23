@@ -17,8 +17,9 @@ struct ImageResizerApp: App {
                 smokeTestConfiguration: smokeTestConfiguration,
                 terminalCommandManager: terminalCommandManager
             )
+            .fontDesign(.monospaced)
         }
-        .windowResizability(.contentSize)
+        .windowResizability(.contentMinSize)
         .defaultSize(width: WindowMetrics.size.width, height: WindowMetrics.size.height)
     }
 }

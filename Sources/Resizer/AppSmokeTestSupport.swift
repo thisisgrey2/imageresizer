@@ -17,6 +17,8 @@ struct AppSmokeTestResult: Codable, Equatable {
         let resizedImages: Int
         let skippedImages: Int
         let failedImages: Int
+        let originalTotalBytes: Int64
+        let finalTotalBytes: Int64
     }
 
     struct ProcessorCall: Codable, Equatable {
@@ -145,12 +147,14 @@ struct AppSmokeTestConfiguration {
                 for (index, _) in imageURLs.enumerated() {
                     try await Task.sleep(nanoseconds: 60_000_000)
                     resizedImages += 1
-                    progress(
+                    await progress(
                         ResizeProgressUpdate(
                             processedImages: index + 1,
                             resizedImages: resizedImages,
                             skippedImages: 0,
-                            failedImages: 0
+                            failedImages: 0,
+                            originalTotalBytes: Int64((index + 1) * 5_000_000),
+                            finalTotalBytes: Int64((index + 1) * 3_000_000)
                         )
                     )
                 }
@@ -159,7 +163,9 @@ struct AppSmokeTestConfiguration {
                     discoveredImages: imageURLs.count,
                     resizedImages: imageURLs.count,
                     skippedImages: 0,
-                    failedImages: 0
+                    failedImages: 0,
+                    originalTotalBytes: Int64(imageURLs.count * 5_000_000),
+                    finalTotalBytes: Int64(imageURLs.count * 3_000_000)
                 )
             }
         )
@@ -283,7 +289,9 @@ struct AppSmokeTestConfiguration {
                     queuedImages: stats.queuedImages,
                     resizedImages: stats.resizedImages,
                     skippedImages: stats.skippedImages,
-                    failedImages: stats.failedImages
+                    failedImages: stats.failedImages,
+                    originalTotalBytes: stats.originalTotalBytes,
+                    finalTotalBytes: stats.finalTotalBytes
                 )
             )
         }

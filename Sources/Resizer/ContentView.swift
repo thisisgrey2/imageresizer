@@ -5,18 +5,19 @@ struct ContentView: View {
     private enum Metrics {
         static let stackSpacing: CGFloat = 16
         static let outerPadding: CGFloat = 20
-        static let headerSpacing: CGFloat = 8
         static let controlsSpacing: CGFloat = 12
+        static let logHeight: CGFloat = 160
         static let footerSpacing: CGFloat = 10
         static let statsSpacing: CGFloat = 8
         static let dropZoneCornerRadius: CGFloat = 24
-        static let dropZoneTextSpacing: CGFloat = 14
         static let dropZonePadding: CGFloat = 32
         static let dropZoneMinHeight: CGFloat = 120
         static let dropZoneIdealHeight: CGFloat = 150
     }
 
+    @Environment(\.colorScheme) private var colorScheme
     @ObservedObject var viewModel: ResizeViewModel
+    @State private var isLogExpanded = false
     @State private var isDropTargeted = false
 
     var body: some View {
@@ -25,42 +26,25 @@ struct ContentView: View {
             controls
             dropZone
             footer
+            activityLog
         }
         .padding(Metrics.outerPadding)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .frame(
-            width: WindowMetrics.size.width,
-            height: WindowMetrics.size.height,
-            alignment: .topLeading
-        )
-        .background(
-            LinearGradient(
-                colors: [
-                    Color(nsColor: .windowBackgroundColor),
-                    Color(nsColor: .controlBackgroundColor)
-                ],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-        )
+        .frame(minWidth: 500, maxWidth: .infinity, minHeight: 460, maxHeight: .infinity, alignment: .topLeading)
+        .background(colorScheme == .light ? Color.white : Color.clear)
         .background(WindowConfigurator(viewModel: viewModel))
     }
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: Metrics.headerSpacing) {
-            Text("Image Resizer")
-                .font(.system(size: 28, weight: .semibold))
-            Text("Drop images or folders here. Any image whose longest side is bigger than the chosen limit will be resized in place, keeping the original file format.")
-                .font(.system(size: 14))
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
+        Text("Drop images or folders here. Any image whose longest side is bigger than the chosen limit will be resized in place, keeping the original file format.")
+            .font(.system(size: 14, design: .monospaced))
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
     }
 
     private var controls: some View {
         HStack(alignment: .center, spacing: Metrics.controlsSpacing) {
             Text("Max longest side")
-                .font(.system(size: 14, weight: .medium))
+                .font(.system(size: 14, weight: .medium, design: .monospaced))
 
             TextField("2400", text: $viewModel.maxDimensionText)
                 .textFieldStyle(.roundedBorder)
@@ -97,17 +81,12 @@ struct ContentView: View {
                 )
             )
             .overlay {
-                VStack(spacing: Metrics.dropZoneTextSpacing) {
-                    Text("Drag and drop images or folders")
-                        .font(.system(size: 20, weight: .medium))
-
-                    Text("The app scans folders recursively and only resizes files that exceed the size limit.")
-                        .font(.system(size: 14))
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                        .frame(maxWidth: 420)
-                }
-                .padding(Metrics.dropZonePadding)
+                Text("Drag and drop images or folders. The app scans folders recursively and only resizes files that exceed the size limit.")
+                    .font(.system(size: 14, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 420)
+                    .padding(Metrics.dropZonePadding)
             }
             .frame(
                 maxWidth: .infinity,
@@ -132,14 +111,57 @@ struct ContentView: View {
     private var footer: some View {
         VStack(alignment: .leading, spacing: Metrics.footerSpacing) {
             Text(viewModel.statusMessage)
-                .font(.system(size: 13))
+                .font(.system(size: 13, design: .monospaced))
                 .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            savedSpaceLine
+                .foregroundStyle(.primary)
                 .fixedSize(horizontal: false, vertical: true)
 
             statsRow
         }
         .fixedSize(horizontal: false, vertical: true)
         .layoutPriority(1)
+    }
+
+    private var activityLog: some View {
+        VStack(alignment: .leading, spacing: Metrics.footerSpacing) {
+            Button {
+                isLogExpanded.toggle()
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: isLogExpanded ? "chevron.down" : "chevron.right")
+                        .font(.caption.bold())
+                        .frame(width: 12)
+                    Text("Activity log")
+                        .font(.system(size: 14, weight: .bold, design: .monospaced))
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(isLogExpanded ? "Expanded" : "Collapsed")
+
+            if isLogExpanded {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 8) {
+                        if viewModel.activityLog.isEmpty {
+                            Text("No images processed yet.")
+                        }
+                        ForEach(viewModel.activityLog.reversed()) { entry in
+                            Text(verbatim: entry.logLine)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .textSelection(.enabled)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(.secondary)
+                .frame(height: Metrics.logHeight)
+            }
+        }
     }
 
     private var statsRow: some View {
@@ -159,6 +181,38 @@ struct ContentView: View {
                 tone: stats.failedImages > 0 ? .danger : .default
             )
         }
+    }
+
+    private var savedSpaceLine: Text {
+        guard let savedSpaceSummary = viewModel.savedSpaceSummary else {
+            return bodyText("Original size ") +
+                valueText("0") +
+                bodyText(", Final size ") +
+                valueText("0") +
+                bodyText(". Total savings ") +
+                valueText("0") +
+                bodyText("% (") +
+                valueText("0") +
+                bodyText(")")
+        }
+
+        return bodyText("Original size ") +
+            valueText(savedSpaceSummary.originalSizeText) +
+            bodyText(", Final size ") +
+            valueText(savedSpaceSummary.finalSizeText) +
+            bodyText(". Total savings ") +
+            valueText(savedSpaceSummary.savingsPercentText) +
+            bodyText("% (") +
+            valueText(savedSpaceSummary.savingsSizeText) +
+            bodyText(")")
+    }
+
+    private func bodyText(_ value: String) -> Text {
+        Text(value).font(.system(size: 13, design: .monospaced))
+    }
+
+    private func valueText(_ value: String) -> Text {
+        Text(value).font(.system(size: 13, design: .monospaced)).monospacedDigit()
     }
 
 }
@@ -186,7 +240,7 @@ private struct StatPill: View {
             Text(value)
                 .monospacedDigit()
         }
-        .font(.body.weight(.semibold))
+        .font(.body.weight(.semibold).monospaced())
         .foregroundStyle(foregroundColor)
         .padding(.horizontal, Metrics.horizontalPadding)
         .padding(.vertical, Metrics.verticalPadding)
@@ -277,15 +331,5 @@ private struct WindowConfigurator: NSViewRepresentable {
             delegate.original = window.delegate
             window.delegate = delegate
         }
-        let fixedSize = NSSize(width: WindowMetrics.size.width, height: WindowMetrics.size.height)
-
-        window.minSize = fixedSize
-        window.maxSize = fixedSize
-        window.setContentSize(fixedSize)
-        window.styleMask.remove(.resizable)
-        window.collectionBehavior.remove(.fullScreenPrimary)
-        window.collectionBehavior.remove(.fullScreenAuxiliary)
-        window.standardWindowButton(.zoomButton)?.isHidden = true
-        window.standardWindowButton(.zoomButton)?.isEnabled = false
     }
 }

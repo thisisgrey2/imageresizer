@@ -117,4 +117,17 @@ chmod +x "$CLI_DIR/$CLI_EXECUTABLE_NAME"
 
 write_cli_guide
 
+
+# Apply the transparent Finder icon after signing and final metadata cleanup.
+/usr/bin/swift - "$APP_DIR" <<'FINDER_ICON' || exit 1
+import AppKit
+let app = URL(fileURLWithPath: CommandLine.arguments[1])
+let icon = app.appendingPathComponent("Contents/Resources/AppIcon.icns")
+guard let image = NSImage(contentsOf: icon),
+      NSWorkspace.shared.setIcon(image, forFile: app.path, options: []) else {
+    fputs("Failed to apply Finder icon from \(icon.path)\n", stderr)
+    exit(1)
+}
+FINDER_ICON
+
 echo "Built app bundle at $APP_DIR"

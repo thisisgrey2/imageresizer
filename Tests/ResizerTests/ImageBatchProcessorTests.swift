@@ -21,6 +21,7 @@ struct ImageBatchProcessorTests {
         #expect(summary.resizedImages == 1)
         #expect(summary.skippedImages == 0)
         #expect(summary.failedImages == 0)
+        #expect(summary.originalTotalBytes > summary.finalTotalBytes)
 
         let source = try #require(CGImageSourceCreateWithURL(imageURL as CFURL, nil))
         let properties = try #require(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])
@@ -48,6 +49,7 @@ struct ImageBatchProcessorTests {
         #expect(summary.resizedImages == 0)
         #expect(summary.skippedImages == 1)
         #expect(summary.failedImages == 0)
+        #expect(summary.originalTotalBytes == summary.finalTotalBytes)
     }
 
     @Test
@@ -65,6 +67,7 @@ struct ImageBatchProcessorTests {
         #expect(summary.resizedImages == 1)
         #expect(summary.skippedImages == 0)
         #expect(summary.failedImages == 0)
+        #expect(summary.originalTotalBytes > summary.finalTotalBytes)
 
         let source = try #require(CGImageSourceCreateWithURL(imageURL as CFURL, nil))
         let properties = try #require(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])
@@ -92,6 +95,7 @@ struct ImageBatchProcessorTests {
         #expect(summary.resizedImages == 0)
         #expect(summary.skippedImages == 0)
         #expect(summary.failedImages == 1)
+        #expect(summary.originalTotalBytes == summary.finalTotalBytes)
 
         let source = try #require(CGImageSourceCreateWithURL(imageURL as CFURL, nil))
         let type = try #require(CGImageSourceGetType(source))
@@ -116,6 +120,7 @@ struct ImageBatchProcessorTests {
         #expect(summary.resizedImages == 1)
         #expect(summary.skippedImages == 0)
         #expect(summary.failedImages == 0)
+        #expect(summary.originalTotalBytes > summary.finalTotalBytes)
 
         let source = try #require(CGImageSourceCreateWithURL(imageURL as CFURL, nil))
         let properties = try #require(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])
@@ -145,6 +150,7 @@ struct ImageBatchProcessorTests {
         #expect(summary.resizedImages == 0)
         #expect(summary.skippedImages == 1)
         #expect(summary.failedImages == 0)
+        #expect(summary.originalTotalBytes == summary.finalTotalBytes)
 
         let source = try #require(CGImageSourceCreateWithURL(imageURL as CFURL, nil))
         let properties = try #require(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])
@@ -169,7 +175,7 @@ struct ImageBatchProcessorTests {
                 await concurrencyTracker.begin()
                 try await Task.sleep(nanoseconds: 40_000_000)
                 await concurrencyTracker.end()
-                return .resized
+                return .resized(originalBytes: 5_000_000, finalBytes: 3_000_000)
             }
         )
 
@@ -185,6 +191,8 @@ struct ImageBatchProcessorTests {
         #expect(summary.resizedImages == 6)
         #expect(summary.skippedImages == 0)
         #expect(summary.failedImages == 0)
+        #expect(summary.originalTotalBytes == 30_000_000)
+        #expect(summary.finalTotalBytes == 18_000_000)
         #expect(await concurrencyTracker.maximumObserved <= 2)
 
         let updates = progressRecorder.updates()
@@ -192,6 +200,8 @@ struct ImageBatchProcessorTests {
         #expect(updates.first?.processedImages == 0)
         #expect(updates.last?.processedImages == 6)
         #expect(updates.last?.resizedImages == 6)
+        #expect(updates.last?.originalTotalBytes == 30_000_000)
+        #expect(updates.last?.finalTotalBytes == 18_000_000)
         #expect(updates.map(\.processedImages) == [0, 1, 2, 3, 4, 5, 6])
     }
 

@@ -5,6 +5,39 @@ import Testing
 struct ResizeViewModelTests {
     @Test
     @MainActor
+    func logsEachFileResultUntilTheNextQueue() async throws {
+        let processor = ImageBatchProcessor { url, _ in
+            switch url.lastPathComponent {
+            case "small.png": return .skipped(originalBytes: 500, reason: "Within limit.")
+            case "broken.png": throw CocoaError(.fileReadCorruptFile)
+            default: return .resized(originalBytes: 2_000_000, finalBytes: 1_000_000)
+            }
+        }
+        let client = ImageBatchProcessorClient(
+            discoverImageFiles: { $0 },
+            processImages: { urls, limit, progress in
+                try await processor.process(imageURLs: urls, maxDimension: limit, progress: progress)
+            }
+        )
+        let model = ResizeViewModel(processorClient: client, preferencesClient: .test())
+        #expect(model.activityLog.isEmpty)
+        await model.enqueueDroppedFileURLs(Self.makeURLs("large.png", "small.png", "broken.png"))
+        try await Self.waitUntil { !model.isProcessing }
+
+        let lines = model.activityLog.map(\.logLine).sorted()
+        #expect(lines == [
+            "[FAILED]  /tmp/broken.png  " + CocoaError(.fileReadCorruptFile).localizedDescription,
+            "[RESIZED]  /tmp/large.png  2.00 MB → 1.00 MB",
+            "[SKIPPED]  /tmp/small.png  Within limit."
+        ])
+
+        await model.enqueueDroppedFileURLs(Self.makeURLs("new.png"))
+        try await Self.waitUntil { !model.isProcessing }
+        #expect(model.activityLog.map { $0.url.lastPathComponent } == ["new.png"])
+    }
+
+    @Test
+    @MainActor
     func initializesMaxDimensionFromPreferences() {
         let viewModel = ResizeViewModel(
             processorClient: .immediateSuccess,
@@ -51,19 +84,23 @@ struct ResizeViewModelTests {
         let client = ImageBatchProcessorClient(
             discoverImageFiles: { items in items },
             processImages: { imageURLs, _, progress in
-                progress(
+                await progress(
                     ResizeProgressUpdate(
                         processedImages: imageURLs.count,
                         resizedImages: imageURLs.count,
                         skippedImages: 0,
-                        failedImages: 0
+                        failedImages: 0,
+                        originalTotalBytes: 8_000_000,
+                        finalTotalBytes: 5_000_000
                     )
                 )
                 return ResizeSummary(
                     discoveredImages: imageURLs.count,
                     resizedImages: imageURLs.count,
                     skippedImages: 0,
-                    failedImages: 0
+                    failedImages: 0,
+                    originalTotalBytes: 8_000_000,
+                    finalTotalBytes: 5_000_000
                 )
             }
         )
@@ -78,7 +115,15 @@ struct ResizeViewModelTests {
         #expect(stats.resizedImages == 2)
         #expect(stats.skippedImages == 0)
         #expect(stats.failedImages == 0)
+        #expect(stats.originalTotalBytes == 8_000_000)
+        #expect(stats.finalTotalBytes == 5_000_000)
         #expect(viewModel.statusMessage == "Finished. 2 processed, 2 resized, 0 skipped, 0 failed.")
+        #expect(viewModel.savedSpaceSummary == SavedSpaceSummary(
+            originalSizeText: "8.00 MB",
+            finalSizeText: "5.00 MB",
+            savingsPercentText: "38",
+            savingsSizeText: "3.00 MB"
+        ))
     }
 
     @Test
@@ -97,19 +142,23 @@ struct ResizeViewModelTests {
                     await releaseFirstBatch.wait()
                 }
 
-                progress(
+                await progress(
                     ResizeProgressUpdate(
                         processedImages: imageURLs.count,
                         resizedImages: imageURLs.count,
                         skippedImages: 0,
-                        failedImages: 0
+                        failedImages: 0,
+                        originalTotalBytes: 0,
+                        finalTotalBytes: 0
                     )
                 )
                 return ResizeSummary(
                     discoveredImages: imageURLs.count,
                     resizedImages: imageURLs.count,
                     skippedImages: 0,
-                    failedImages: 0
+                    failedImages: 0,
+                    originalTotalBytes: 0,
+                    finalTotalBytes: 0
                 )
             }
         )
@@ -143,7 +192,9 @@ struct ResizeViewModelTests {
                     discoveredImages: imageURLs.count,
                     resizedImages: imageURLs.count,
                     skippedImages: 0,
-                    failedImages: 0
+                    failedImages: 0,
+                    originalTotalBytes: 0,
+                    finalTotalBytes: 0
                 )
             }
         )
@@ -185,7 +236,9 @@ struct ResizeViewModelTests {
                     discoveredImages: imageURLs.count,
                     resizedImages: imageURLs.count,
                     skippedImages: 0,
-                    failedImages: 0
+                    failedImages: 0,
+                    originalTotalBytes: 0,
+                    finalTotalBytes: 0
                 )
             }
         )
@@ -226,7 +279,9 @@ struct ResizeViewModelTests {
                     discoveredImages: imageURLs.count,
                     resizedImages: imageURLs.count,
                     skippedImages: 0,
-                    failedImages: 0
+                    failedImages: 0,
+                    originalTotalBytes: 0,
+                    finalTotalBytes: 0
                 )
             }
         )
@@ -269,7 +324,9 @@ struct ResizeViewModelTests {
                     discoveredImages: imageURLs.count,
                     resizedImages: imageURLs.count,
                     skippedImages: 0,
-                    failedImages: 0
+                    failedImages: 0,
+                    originalTotalBytes: 0,
+                    finalTotalBytes: 0
                 )
             }
         )
@@ -311,12 +368,14 @@ struct ResizeViewModelTests {
                     try await Task.sleep(nanoseconds: 40_000_000)
 
                     resizedImages += 1
-                    progress(
+                    await progress(
                         ResizeProgressUpdate(
                             processedImages: index + 1,
                             resizedImages: resizedImages,
                             skippedImages: 0,
-                            failedImages: 0
+                            failedImages: 0,
+                            originalTotalBytes: Int64((index + 1) * 4_000_000),
+                            finalTotalBytes: Int64((index + 1) * 3_000_000)
                         )
                     )
 
@@ -329,7 +388,9 @@ struct ResizeViewModelTests {
                     discoveredImages: imageURLs.count,
                     resizedImages: resizedImages,
                     skippedImages: 0,
-                    failedImages: 0
+                    failedImages: 0,
+                    originalTotalBytes: Int64(imageURLs.count * 4_000_000),
+                    finalTotalBytes: Int64(imageURLs.count * 3_000_000)
                 )
             }
         )
@@ -419,19 +480,23 @@ private extension ImageBatchProcessorClient {
         ImageBatchProcessorClient(
             discoverImageFiles: { items in items },
             processImages: { imageURLs, _, progress in
-                progress(
+                await progress(
                     ResizeProgressUpdate(
                         processedImages: imageURLs.count,
                         resizedImages: imageURLs.count,
                         skippedImages: 0,
-                        failedImages: 0
+                        failedImages: 0,
+                        originalTotalBytes: 0,
+                        finalTotalBytes: 0
                     )
                 )
                 return ResizeSummary(
                     discoveredImages: imageURLs.count,
                     resizedImages: imageURLs.count,
                     skippedImages: 0,
-                    failedImages: 0
+                    failedImages: 0,
+                    originalTotalBytes: 0,
+                    finalTotalBytes: 0
                 )
             }
         )

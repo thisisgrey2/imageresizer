@@ -5,6 +5,8 @@ struct DisplayStats {
     let resizedImages: Int
     let skippedImages: Int
     let failedImages: Int
+    let originalTotalBytes: Int64
+    let finalTotalBytes: Int64
 }
 
 struct ResizeQueueBatch: Identifiable, Sendable {
@@ -62,24 +64,32 @@ struct ResizeBatchProgress: Sendable, Equatable {
     let resizedImages: Int
     let skippedImages: Int
     let failedImages: Int
+    let originalTotalBytes: Int64
+    let finalTotalBytes: Int64
 
     static let zero = ResizeBatchProgress(
         processedImages: 0,
         resizedImages: 0,
         skippedImages: 0,
-        failedImages: 0
+        failedImages: 0,
+        originalTotalBytes: 0,
+        finalTotalBytes: 0
     )
 
     init(
         processedImages: Int,
         resizedImages: Int,
         skippedImages: Int,
-        failedImages: Int
+        failedImages: Int,
+        originalTotalBytes: Int64,
+        finalTotalBytes: Int64
     ) {
         self.processedImages = processedImages
         self.resizedImages = resizedImages
         self.skippedImages = skippedImages
         self.failedImages = failedImages
+        self.originalTotalBytes = originalTotalBytes
+        self.finalTotalBytes = finalTotalBytes
     }
 
     init(_ update: ResizeProgressUpdate) {
@@ -87,7 +97,9 @@ struct ResizeBatchProgress: Sendable, Equatable {
             processedImages: update.processedImages,
             resizedImages: update.resizedImages,
             skippedImages: update.skippedImages,
-            failedImages: update.failedImages
+            failedImages: update.failedImages,
+            originalTotalBytes: update.originalTotalBytes,
+            finalTotalBytes: update.finalTotalBytes
         )
     }
 
@@ -96,7 +108,9 @@ struct ResizeBatchProgress: Sendable, Equatable {
             processedImages: summary.discoveredImages,
             resizedImages: summary.resizedImages,
             skippedImages: summary.skippedImages,
-            failedImages: summary.failedImages
+            failedImages: summary.failedImages,
+            originalTotalBytes: summary.originalTotalBytes,
+            finalTotalBytes: summary.finalTotalBytes
         )
     }
 }
@@ -115,6 +129,7 @@ struct ResizeQueueState {
         case completed
     }
 
+    private(set) var activityLog: [ResizeActivity] = []
     private(set) var batches: [ResizeQueueBatch] = []
     private(set) var activeBatchID: UUID?
     private(set) var status: Status = .idle
@@ -128,7 +143,9 @@ struct ResizeQueueState {
             queuedImages: queuedImages,
             resizedImages: resizedImages,
             skippedImages: skippedImages,
-            failedImages: failedImages
+            failedImages: failedImages,
+            originalTotalBytes: originalTotalBytes,
+            finalTotalBytes: finalTotalBytes
         )
     }
 
@@ -165,6 +182,7 @@ struct ResizeQueueState {
             return
         }
 
+        activityLog.removeAll()
         batches.removeAll()
         activeBatchID = nil
         status = .idle
@@ -228,6 +246,7 @@ struct ResizeQueueState {
             return
         }
 
+        if let activity = progress.activity { activityLog.append(activity) }
         batches[batchIndex].state = .processing(ResizeBatchProgress(progress))
         status = .processing
     }
@@ -255,7 +274,9 @@ struct ResizeQueueState {
                 discoveredImages: imageCount,
                 resizedImages: progress.resizedImages,
                 skippedImages: progress.skippedImages,
-                failedImages: progress.failedImages + unresolvedImages
+                failedImages: progress.failedImages + unresolvedImages,
+                originalTotalBytes: progress.originalTotalBytes,
+                finalTotalBytes: progress.finalTotalBytes
             )
         )
         activeBatchID = nil
@@ -302,6 +323,14 @@ struct ResizeQueueState {
 
     var failedImages: Int {
         batches.reduce(0) { $0 + $1.progress.failedImages }
+    }
+
+    var originalTotalBytes: Int64 {
+        batches.reduce(0) { $0 + $1.progress.originalTotalBytes }
+    }
+
+    var finalTotalBytes: Int64 {
+        batches.reduce(0) { $0 + $1.progress.finalTotalBytes }
     }
 
     var queuedImages: Int {
